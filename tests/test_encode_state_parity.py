@@ -7,7 +7,11 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import os
 import random
+import subprocess
+import sys
+from pathlib import Path
 
 import numpy as np
 import polars as pl
@@ -180,3 +184,61 @@ def test_v3_prefix_matches_the_v3_encoder_on_replayed_corpus_games() -> None:
             for mover in state.setup.factions:
                 digest.update(encode_state(state, mover).globals[: es.GLOBAL_DIM_V3].tobytes())
         assert digest.hexdigest() == _V3_DIGESTS[game_id]
+
+
+# The same digest over the v4 globals, written by the v4 encoder once its
+# best-cluster ties stopped following the hash seed. Before that fix it
+# matched the v5 encoder's prefix under every seed tried.
+_V4_DIGESTS = {
+    "4pLeague_S10_D1L1_G1": "d7c35a0eba5cd3baa2848c4b71fcd753eaba100c44a770d4e039f2946dfff99c",
+    "4pLeague_S12_D1L1_G1": "14e3f4193f418e79d57a95e003e2da7ac368ac6568aa376588bb0cc16336738d",
+}
+
+
+def test_v4_prefix_matches_the_v4_encoder_on_replayed_corpus_games() -> None:
+    assert es.GLOBAL_DIM_V4 == 603
+    for game_id in _CORPUS_GAMES:
+        digest = hashlib.sha256()
+        for state in _replayed(game_id)[::5]:
+            for mover in state.setup.factions:
+                digest.update(encode_state(state, mover).globals[: es.GLOBAL_DIM_V4].tobytes())
+        assert digest.hexdigest() == _V4_DIGESTS[game_id]
+
+
+# Prints the sha256 of the full globals of every 5th decision state of one
+# replayed game, each seat as the mover.
+_SEED_PROBE = """
+import hashlib
+import polars as pl
+from bgai.engine.tm.replay import replay_game
+from bgai.training.encode_state import encode_state
+states = []
+replay_game(
+    "4pLeague_S10_D1L1_G1",
+    pl.read_parquet("data/datasets/moves.parquet"),
+    pl.read_parquet("data/datasets/deltas.parquet"),
+    on_decision=lambda s, f, c: states.append(s),
+)
+digest = hashlib.sha256()
+for state in states[::5]:
+    for mover in state.setup.factions:
+        digest.update(encode_state(state, mover).globals.tobytes())
+print(digest.hexdigest())
+"""
+
+
+def test_encoding_does_not_depend_on_the_hash_seed() -> None:
+    # set iteration order follows PYTHONHASHSEED, which differs per process:
+    # dataset workers, self-play actors and the arena must all agree
+    src = str(Path(es.__file__).resolve().parents[2])
+    digests = {
+        subprocess.run(
+            [sys.executable, "-c", _SEED_PROBE],
+            env={**os.environ, "PYTHONHASHSEED": seed, "PYTHONPATH": src},
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        for seed in ("1", "2", "3")
+    }
+    assert len(digests) == 1

@@ -112,8 +112,9 @@ Plan semantics (v4):
   is how many digs that cost covers now. Spades from power is the most
   one open spade power action (ACT5, ACT6) yields with bowl 3 plus
   everything bowl 2 can burn; it is not gated on the seat having passed.
-- the cluster is the one v2's town progress picks. Missing power and
-  structures are 0 once it is big enough. Adjacent hexes use
+- the cluster is the one v2's town progress picks; among clusters tied on
+  power and structures, the one whose lowest hex key sorts last. Missing
+  power and structures are 0 once it is big enough. Adjacent hexes use
   ``connectivity.directly_adjacent`` (bridges included), which is how a
   new building joins a cluster. An upgrade counts when the seat has the
   building in supply and holds its cost now; a trading post costs double
@@ -523,8 +524,12 @@ def _plan_shape(state: GameState, name: str) -> _PlanShape:
     fs = state.factions[name]
     threshold = _town_threshold(fs)
     found = list(zip(open_town_clusters(state, name), open_clusters(state, name), strict=True))
+    # clusters come in set order, which varies with PYTHONHASHSEED: break
+    # ties on the hexes themselves
     cluster, (power, count) = max(
-        found, key=lambda c: _closeness(c[1], threshold), default=(frozenset(), (0, 0))
+        found,
+        key=lambda c: (*_closeness(c[1], threshold), min(c[0])),
+        default=(frozenset(), (0, 0)),
     )
     tracks = FACTIONS[name].buildings
     return _PlanShape(
