@@ -112,3 +112,20 @@ def test_mover_mu_center_weights_stronger_movers_more(tmp_path) -> None:
         s, r = plain.index[i]
         expected = plain[i]["weight"] / (1 + math.exp(-(float(mus[s][r]) - 28.0) / 1.5))
         assert abs(soft[i]["weight"] - expected) < 1e-6
+
+
+def test_train_fraction_keeps_whole_shards_and_leaves_val_alone(tmp_path, monkeypatch) -> None:
+    import bgai.training.dataset_build as db
+    from bgai.training.dataset import ImitationDataset
+
+    monkeypatch.setattr(db, "GAMES_PER_SHARD", 1)
+    db.build(tmp_path, limit=4)
+    full = ImitationDataset(tmp_path, "train")
+    half = ImitationDataset(tmp_path, "train", train_fraction=0.5)
+    shards_full = {s for s, _ in full.index}
+    shards_half = {s for s, _ in half.index}
+    assert shards_half < shards_full and len(shards_half) == 2
+    assert [x for x in full.index if x[0] in shards_half] == half.index
+    assert ImitationDataset(tmp_path, "val", train_fraction=0.5).index == ImitationDataset(
+        tmp_path, "val"
+    ).index

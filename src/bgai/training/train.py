@@ -82,6 +82,9 @@ class TrainConfig:
     unfiltered so val loss is comparable across cuts."""
     mover_mu_center: float | None = None
     mover_mu_scale: float = 1.0
+    train_fraction: float = 1.0
+    """Train on this fraction of the training shards (whole shards, a fixed
+    seeded choice; validation untouched) -- the data-scaling curve."""
     """Soft alternative to ``min_mover_mu``: every record's policy weight
     is multiplied by ``sigmoid((mu - center) / scale)``. A hard cut at
     mu 28 kept ~13% of the data and lost 5.8 VP to the cut at 26
@@ -234,6 +237,7 @@ def train(cfg: TrainConfig) -> dict[str, float]:
         cfg.shards, "train", max_cached_shards=cfg.shards_per_block + 2,
         weight_power=cfg.weight_power, min_mover_mu=cfg.min_mover_mu,
         mover_mu_center=cfg.mover_mu_center, mover_mu_scale=cfg.mover_mu_scale,
+        train_fraction=cfg.train_fraction,
     )
     val_ds = ImitationDataset(cfg.shards, "val", max_cached_shards=cfg.shards_per_block + 2)
     # block sampling rather than a global shuffle: see sampler module --
@@ -421,6 +425,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--mover-mu-center", type=float, default=None,
                         help="weight each record by sigmoid((mover mu - center) / scale)")
     parser.add_argument("--mover-mu-scale", type=float, default=1.0)
+    parser.add_argument("--train-fraction", type=float, default=1.0,
+                        help="train on this fraction of training shards (data-scaling curve)")
     parser.add_argument("--value-simplex", action="store_true")
     parser.add_argument("--lr-schedule", choices=LR_SCHEDULES, default="constant")
     parser.add_argument("--warmup-steps", type=int, default=2000)
@@ -447,6 +453,7 @@ def main(argv: list[str] | None = None) -> None:
             min_mover_mu=args.min_mover_mu,
             mover_mu_center=args.mover_mu_center,
             mover_mu_scale=args.mover_mu_scale,
+            train_fraction=args.train_fraction,
             value_simplex=args.value_simplex,
             arch=parse_arch(args.arch),
             lr_schedule=args.lr_schedule,

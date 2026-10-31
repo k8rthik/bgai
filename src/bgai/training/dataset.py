@@ -50,6 +50,7 @@ class ImitationDataset(Dataset):
         min_mover_mu: float | None = None,
         mover_mu_center: float | None = None,
         mover_mu_scale: float = 1.0,
+        train_fraction: float = 1.0,
     ) -> None:
         self.shard_dir = Path(shard_dir)
         if max_cached_shards < 1:
@@ -82,8 +83,18 @@ class ImitationDataset(Dataset):
         self._cache: OrderedDict[int, dict[str, np.ndarray]] = OrderedDict()
 
         # (shard_index, row_index) for every record on this side of the split
+        if not 0 < train_fraction <= 1:
+            raise ValueError(f"train_fraction must be in (0, 1], got {train_fraction}")
+        # data-scaling runs drop whole shards (200 games each), never single
+        # records: a game's decisions are correlated, so record-level
+        # subsampling would keep almost every game and overstate the cut
+        used = range(len(self._files))
+        if split == "train" and train_fraction < 1:
+            order = np.random.default_rng(0).permutation(len(self._files))
+            used = sorted(order[: max(1, round(train_fraction * len(self._files)))].tolist())
         self.index: list[tuple[int, int]] = []
-        for shard_index, path in enumerate(self._files):
+        for shard_index in used:
+            path = self._files[shard_index]
             with np.load(path) as data:
                 seasons, periods = data["season"], data["period"]
                 mover_mu = data["mover_mu"] if min_mover_mu is not None else None
