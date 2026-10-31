@@ -1,4 +1,4 @@
-"""State -> numpy encoding, v4 (plan Task 3; bump ``ENCODING_VERSION`` on
+"""State -> numpy encoding, v5 (plan Task 3; bump ``ENCODING_VERSION`` on
 any layout change, and only ever append to ``globals``: a net trained on an
 older encoding reads its prefix, ``ModelConfig.global_dim``).
 
@@ -55,6 +55,19 @@ Layout (verified by tests/test_encode_state.py):
   one-hot FIRE, WATER, EARTH, AIR, CULT_P (5) | cult steps per reward
   (1) | reward per step-multiple in C, W, P, PW, SPADE (5)
   then rounds left after this one (1).
+  -- that is the whole v4 vector, ``GLOBAL_DIM_V4`` = 603 entries. v5
+  appends the rivals block, what the other seats can take from this one
+  and it from them:
+  4 rival seat blocks of RIVAL_SEAT_BLOCK (9) each, same seat order:
+  usable power now, power that fills bowl 3 (2) | leech power offered to
+  this seat by opponent dwellings within one spade, hexes offering it
+  (2) | empty land both this seat and an opponent reach, at this seat's
+  spade cost 0, 1, 2+ (3) | how many of those touch its best open
+  cluster (1) | empty land next to an opponent's best open cluster that
+  this seat reaches within one spade (1)
+  then coins on each bonus tile in the pool (10, sorted) | for each power
+  action ACT1-ACT6, the other seats still to pass that can pay for it now
+  (6).
 
 Economy semantics:
 - income is ``income.faction_income`` summed over its base, building,
@@ -115,6 +128,30 @@ Plan semantics (v4):
   read as zeros.
 - ACT1-ACT6 availability is not encoded again: it is the complement of
   v1's taken flags, and their power costs never change.
+
+Rivals semantics (v5):
+- usable power is bowl 3 plus what bowl 2 can burn, the same count v4's
+  spades-from-power reads. Power that fills bowl 3 is
+  ``Power.gainable``: gains beyond it are lost, so it also caps what a
+  leech can pay this seat.
+- an opponent is any other seat that has not dropped. Reach is
+  ``connectivity.reachable`` (shipping, BON4, tunnels and carpets
+  included), restricted to empty land; spade cost is
+  ``spade_transform_cost`` as in v4 (Giants pay 2 for any change), so
+  "within one spade" is cost 0 or 1.
+- the leech offer at a hex is ``leech._raw_leech_by_color`` for this
+  seat's colour: its structure power next to the hex, bridges included,
+  and 0 in setup, where the engine offers no leech. It is not capped by
+  bowls. It sums over the hexes next to this seat's structures that some
+  opponent reaches within one spade, and the hex count counts those
+  hexes whose offer is above 0.
+- contested land is any empty land hex this seat and at least one
+  opponent reach, at any cost to the opponent. Best open clusters are
+  v4's, so "touching" uses the same ``directly_adjacent`` edge.
+- bonus coins are ``GameState.bonus_coins`` for each tile in the game's
+  pool that no seat holds, 0 for the others (v1 marks which are in it).
+- a power action that is already taken reads 0. Bidders exclude the
+  mover, seats that have passed, and dropped seats.
 """
 
 from __future__ import annotations
@@ -132,9 +169,10 @@ from bgai.engine.tm.cults import advance
 from bgai.engine.tm.factions.hooks import hooks_for
 from bgai.engine.tm.factions_data import FACTIONS
 from bgai.engine.tm.income import faction_income
-from bgai.engine.tm.leech import has_leechable_neighbor
+from bgai.engine.tm.leech import _raw_leech_by_color, has_leechable_neighbor
 from bgai.engine.tm.legal_shared import affordable, resource_amount
 from bgai.engine.tm.memo import state_memo
+from bgai.engine.tm.power import Power
 from bgai.engine.tm.scoring import compute_cult_scoring, network_awards, network_size, resource_vp
 from bgai.engine.tm.state import GameState, HexState, Phase
 from bgai.engine.tm.terraform import spade_distance
@@ -255,7 +293,22 @@ PLAN_TILE_DIM = len(_TILE_EVENTS) + len(_TILE_CULTS) + 1 + len(_TILE_REWARDS)  #
 _PLAN_BASE = GLOBAL_DIM_V3
 _CTX_PLAN_TILES = _PLAN_BASE + 4 * PLAN_SEAT_BLOCK
 _CTX_ROUNDS_LEFT = _CTX_PLAN_TILES + 2 * PLAN_TILE_DIM
-GLOBAL_DIM = _CTX_ROUNDS_LEFT + 1
+GLOBAL_DIM_V4 = _CTX_ROUNDS_LEFT + 1
+"""Width of the v4 globals vector (v3 plus the plan block)."""
+
+_CONTEST_SPADES = 2  # contested hexes bucket this seat's spade cost 0, 1, 2+
+_RIVAL_POWER = 0  # usable power now, power that fills bowl 3
+_RIVAL_LEECH = _RIVAL_POWER + 2  # leech power offered, hexes offering it
+_RIVAL_CONTESTED = _RIVAL_LEECH + 2
+_RIVAL_AT_CLUSTER = _RIVAL_CONTESTED + _CONTEST_SPADES + 1
+_RIVAL_THREAT = _RIVAL_AT_CLUSTER + 1
+RIVAL_SEAT_BLOCK = _RIVAL_THREAT + 1  # 9
+
+_ACT_IDS: tuple[str, ...] = tuple(sorted(POWER_ACTIONS))
+_RIVAL_BASE = GLOBAL_DIM_V4
+_CTX_BON_COINS = _RIVAL_BASE + 4 * RIVAL_SEAT_BLOCK
+_CTX_ACT_CONTEST = _CTX_BON_COINS + len(_BON_IDS)
+GLOBAL_DIM = _CTX_ACT_CONTEST + len(_ACT_IDS)
 
 _SPADE_ACTIONS: tuple[tuple[str, int, int], ...] = tuple(
     (name, act.cost_power, act.gain["SPADE"])
@@ -399,12 +452,18 @@ def _cult_standing(state: GameState) -> dict[str, list[int]]:
     return out
 
 
+def _usable_power(power: Power) -> int:
+    """Power a seat can spend right now: bowl 3 plus everything bowl 2 can
+    burn (``Power.burn`` takes two bowl-2 tokens per point)."""
+    return power.usable + power.bowl2 // 2
+
+
 def _spade_economy(state: GameState, name: str) -> list[int]:
     fs = state.factions[name]
     dig = FACTIONS[name].dig.cost[fs.dig_level]
     paid = [(res, amount) for res, amount in dig.items() if amount > 0]
     from_resources = min((resource_amount(fs, res) // amount for res, amount in paid), default=0)
-    power = fs.power.bowl3 + fs.power.bowl2 // 2
+    power = _usable_power(fs.power)
     from_power = max(
         (
             spades
@@ -416,14 +475,23 @@ def _spade_economy(state: GameState, name: str) -> list[int]:
     return [dig.get("W", 0), dig.get("P", 0), from_resources, from_power]
 
 
-def _land_by_spades(state: GameState, name: str, hexes: frozenset[str]) -> list[int]:
+def _land_costs(state: GameState, name: str, hexes: frozenset[str]) -> dict[str, int]:
+    """The empty land hexes among ``hexes``, each with the spades this seat
+    pays to make it home terrain."""
     home = FACTIONS[name].color
     cost = hooks_for(name).spade_transform_cost
-    buckets = [0] * (_MAX_SPADES + 1)
+    out: dict[str, int] = {}
     for hex_key in hexes:
         hx = state.hexes[hex_key]
         if hx.building is None and hx.color in COLOR_INDEX:
-            buckets[cost(state, name, hx.color, home)] += 1
+            out[hex_key] = cost(state, name, hx.color, home)
+    return out
+
+
+def _land_by_spades(state: GameState, name: str, hexes: frozenset[str]) -> list[int]:
+    buckets = [0] * (_MAX_SPADES + 1)
+    for spades in _land_costs(state, name, hexes).values():
+        buckets[spades] += 1
     return buckets
 
 
@@ -562,6 +630,8 @@ _shape_cache: _IdentityCache[_PlanShape] = _IdentityCache(8192)
 _geometry_cache: _IdentityCache[_PlanGeometry] = _IdentityCache(8192)
 _upgrade_cache: _IdentityCache[list[int]] = _IdentityCache(8192)
 _plan_context_cache: _IdentityCache[list[int]] = _IdentityCache(64)
+_reach_cache: _IdentityCache[frozenset[str]] = _IdentityCache(8192)
+_rival_cache: _IdentityCache[dict[str, list[int]]] = _IdentityCache(2048)
 _CACHES = (
     _holdings_cache,
     _targets_cache,
@@ -575,6 +645,8 @@ _CACHES = (
     _geometry_cache,
     _upgrade_cache,
     _plan_context_cache,
+    _reach_cache,
+    _rival_cache,
 )
 
 
@@ -648,6 +720,16 @@ def _scoring(state: GameState, order: tuple[str, ...]) -> list[int]:
     return values
 
 
+def _seat_shape(state: GameState, name: str) -> _PlanShape:
+    # an opponent's build changes ``hexes`` but not this seat's shape
+    fs = state.factions[name]
+    return _shape_cache.get(
+        (fs.buildings, fs.favors, state.bridges, state.founded_towns.get(name, ())),
+        (name,),
+        lambda: _plan_shape(state, name),
+    )
+
+
 def _seat_plan_parts(state: GameState, name: str) -> tuple[int, ...]:
     fs = state.factions[name]
     spades = _spade_cache.get(
@@ -655,12 +737,7 @@ def _seat_plan_parts(state: GameState, name: str) -> tuple[int, ...]:
         (name, fs.dig_level, fs.workers, fs.priests),
         lambda: _spade_economy(state, name),
     )
-    # an opponent's build changes ``hexes`` but not this seat's shape
-    shape = _shape_cache.get(
-        (fs.buildings, fs.favors, state.bridges, state.founded_towns.get(name, ())),
-        (name,),
-        lambda: _plan_shape(state, name),
-    )
+    shape = _seat_shape(state, name)
     geometry = _geometry_cache.get(
         (shape, state.hexes), (name,), lambda: _plan_geometry(state, name, shape)
     )
@@ -690,6 +767,92 @@ def _plan(state: GameState, order: tuple[str, ...]) -> list[int]:
     values += _plan_context_cache.get(
         (tiles,), (state.round,), lambda: _plan_context(tiles, state.round)
     )
+    return values
+
+
+def _seat_reach(state: GameState, name: str) -> frozenset[str]:
+    # keyed without ``hexes``: an opponent's build or a transform leaves it
+    fs = state.factions[name]
+    return _reach_cache.get(
+        (fs.buildings, state.bridges),
+        (name, effective_shipping(state, name), fs.teleport_level),
+        lambda: reachable(state, name),
+    )
+
+
+def _rival_board(state: GameState) -> dict[str, list[int]]:
+    """Per faction: [leech power offered by opponent dwellings within one
+    spade of their reach, hexes offering it, contested land at this seat's
+    spade cost 0, 1, 2+, contested land next to its best open cluster,
+    opponents' cluster-edge land it reaches within one spade] (module
+    docstring)."""
+    names = tuple(state.factions)
+    land = {name: _land_costs(state, name, _seat_reach(state, name)) for name in names}
+    cheap = {name: frozenset(h for h, c in land[name].items() if c <= 1) for name in names}
+    shapes = {name: _seat_shape(state, name) for name in names}
+    live = [name for name in names if not state.factions[name].dropped]
+    out: dict[str, list[int]] = {}
+    for name in names:
+        rivals = [other for other in live if other != name]
+        color = FACTIONS[name].color
+        leech_power = leech_hexes = 0
+        for hex_key in shapes[name].own_edge:
+            builder = next((other for other in rivals if hex_key in cheap[other]), None)
+            if builder is None:
+                continue
+            offered = _raw_leech_by_color(state, builder, hex_key).get(color, 0)
+            if offered:
+                leech_power += offered
+                leech_hexes += 1
+        theirs = frozenset().union(*(land[other] for other in rivals))
+        contested = {h: c for h, c in land[name].items() if h in theirs}
+        buckets = [0] * (_CONTEST_SPADES + 1)
+        for spades in contested.values():
+            buckets[min(spades, _CONTEST_SPADES)] += 1
+        at_cluster = len(shapes[name].cluster_edge.intersection(contested))
+        their_edges = frozenset().union(*(shapes[other].cluster_edge for other in rivals))
+        out[name] = [leech_power, leech_hexes, *buckets, at_cluster, len(cheap[name] & their_edges)]
+    return out
+
+
+def _rivals(state: GameState, order: tuple[str, ...]) -> list[int]:
+    factions = state.factions
+    board = _rival_cache.get(
+        (
+            state.hexes,
+            state.bridges,
+            state.founded_towns,
+            *(fs.buildings for fs in factions.values()),
+            *(fs.favors for fs in factions.values()),
+        ),
+        (
+            state.setup.factions,
+            state.round == 0,
+            *(
+                (effective_shipping(state, n), fs.teleport_level, fs.dropped)
+                for n, fs in factions.items()
+            ),
+        ),
+        lambda: _rival_board(state),
+    )
+    values: list[int] = []
+    for name in order:
+        power = factions[name].power
+        values += [_usable_power(power), power.gainable(), *board[name]]
+    held = {fs.bonus for fs in factions.values()}
+    pool = state.setup.bonus_tiles
+    values += [state.bonus_coins.get(t, 0) if t in pool and t not in held else 0 for t in _BON_IDS]
+    bidders = [
+        _usable_power(fs.power)
+        for name, fs in factions.items()
+        if name != order[0] and not fs.passed and not fs.dropped
+    ]
+    values += [
+        0
+        if act in state.power_actions_taken
+        else sum(p >= POWER_ACTIONS[act].cost_power for p in bidders)
+        for act in _ACT_IDS
+    ]
     return values
 
 
@@ -746,6 +909,7 @@ def encode_state(state: GameState, faction: str) -> StateEncoding:
     g[_ECON_BASE:_CTX_SCORE_IDS] = np.clip(derived, _INT16.min, _INT16.max)
     for r, tile in enumerate(state.setup.score_tiles):
         g[_CTX_SCORE_IDS + r * len(SCORE_TILES) + _SCORE_TILE_INDEX[_score_tile_key(tile)]] = 1
-    g[_PLAN_BASE:] = _plan(state, order)
+    g[_PLAN_BASE:_RIVAL_BASE] = _plan(state, order)
+    g[_RIVAL_BASE:] = _rivals(state, order)
 
     return StateEncoding(hex_planes=planes, globals=g)
