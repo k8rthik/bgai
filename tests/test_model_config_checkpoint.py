@@ -20,6 +20,7 @@ from bgai.training.encode_state import (
     GLOBAL_DIM_V1,
     GLOBAL_DIM_V2,
     GLOBAL_DIM_V3,
+    GLOBAL_DIM_V4,
     HEX_FEAT_DIM,
 )
 from bgai.training.model import ModelConfig, PolicyValueNet, model_config_from_checkpoint
@@ -88,8 +89,10 @@ def test_pre_v2_checkpoint_restores_v1_width_and_reads_the_current_prefix() -> N
     _reads_only_its_prefix(net, GLOBAL_DIM_V1)
 
 
-@pytest.mark.parametrize(("width", "want"), [(GLOBAL_DIM_V2, 382), (GLOBAL_DIM_V3, 496)])
-def test_v2_and_v3_checkpoints_keep_their_width_and_read_the_current_prefix(
+@pytest.mark.parametrize(
+    ("width", "want"), [(GLOBAL_DIM_V2, 382), (GLOBAL_DIM_V3, 496), (GLOBAL_DIM_V4, 603)]
+)
+def test_older_checkpoints_keep_their_width_and_read_the_current_prefix(
     width: int, want: int
 ) -> None:
     assert width == want < GLOBAL_DIM
