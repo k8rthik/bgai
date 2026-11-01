@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 import torch
 
 from bgai.training.dataset_build import build
-from bgai.training.train import TrainConfig, pick_device, train
+from bgai.training.model import PolicyValueNet, model_config_from_checkpoint
+from bgai.training.train import TrainConfig, parse_arch, pick_device, train
 from bgai.training.vocab import ENCODING_VERSION
 
 
@@ -94,3 +96,23 @@ def test_cosine_schedule_needs_a_step_budget(tmp_path: Path) -> None:
 
     with _pytest.raises(ValueError, match="max_steps"):
         train(TrainConfig(shards=tmp_path, out=tmp_path / "o", lr_schedule="cosine"))
+
+
+def test_hybrid_torso_trains_from_the_arch_flag(tmp_path: Path) -> None:
+    shards = tmp_path / "shards"
+    build(shards, game_ids=["4pLeague_S1_D1L1_G1", "4pLeague_S10_D1L1_G1", "4pLeague_S70_D3L1_G4"])
+    out = tmp_path / "run"
+    train(
+        TrainConfig(
+            shards=shards, out=out, epochs=50, batch_size=32, device="cpu", max_steps=20,
+            val_every_steps=1, log_every=1000,
+            arch=parse_arch("torso=hybrid,hex_dim=16,depth=2,hex_summary=32"),
+        )
+    )
+    rows = [json.loads(line) for line in (out / "metrics.jsonl").read_text().splitlines()]
+    assert [r["step"] for r in rows] == list(range(1, 21))
+    assert rows[-1]["loss"] < rows[0]["loss"] - 0.1
+    ckpt = torch.load(out / "last.pt", weights_only=False)
+    cfg = model_config_from_checkpoint(ckpt)
+    assert (cfg.torso, cfg.hex_dim, cfg.depth, cfg.hex_summary) == ("hybrid", 16, 2, 32)
+    PolicyValueNet(cfg).load_state_dict(ckpt["model"])
