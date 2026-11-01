@@ -10,11 +10,19 @@ from pathlib import Path
 import pytest
 import torch
 
+from bgai.engine.tm.board import base_board
 from bgai.training.encode_move import MOVE_FIELDS
 from bgai.training.encode_state import GLOBAL_DIM, HEX_FEAT_DIM
 from bgai.training.model import ModelConfig, PolicyValueNet, model_config_from_checkpoint
-from bgai.training.torsos import TORSOS, hex_adjacency
-from bgai.training.vocab import FACTION_NAMES, HEXES
+from bgai.training.torsos import TORSOS, HexSummary, hex_adjacency
+from bgai.training.vocab import (
+    BUILDING_INDEX,
+    BUILDINGS,
+    COLOR_INDEX,
+    COLORS,
+    FACTION_NAMES,
+    HEXES,
+)
 
 SMALL = ModelConfig(hidden=64, embed=32, move_hidden=32, dropout=0.0, value_simplex=True)
 VARIANTS = {
@@ -22,6 +30,7 @@ VARIANTS = {
     "resmlp": replace(SMALL, torso="resmlp", depth=3),
     "hexgnn": replace(SMALL, torso="hexgnn", depth=2, hex_dim=16),
     "hexformer": replace(SMALL, torso="hexformer", depth=2, hex_dim=16, heads=2),
+    "hybrid": replace(SMALL, torso="hybrid", depth=2, hex_dim=16, hex_summary=24),
 }
 
 
@@ -92,3 +101,44 @@ def test_hex_adjacency_is_symmetric_and_board_shaped() -> None:
 def test_unknown_torso_is_rejected() -> None:
     with pytest.raises(ValueError, match="torso"):
         PolicyValueNet(replace(SMALL, torso="nope"))
+
+
+def _same_colour_hexes_with_different_neighbourhoods() -> tuple[int, int]:
+    board = base_board()
+    index = {h: i for i, h in enumerate(HEXES)}
+
+    def ring(h: str) -> list[str]:
+        return sorted(board.hexes[n].color for n in board.adjacent[h])
+
+    land = [h for h in HEXES if board.hexes[h].color in COLOR_INDEX]
+    a = land[0]
+    b = next(
+        h for h in land[1:]
+        if board.hexes[h].color == board.hexes[a].color and ring(h) != ring(a)
+    )
+    return index[a], index[b]
+
+
+def _board_planes(dwelling_at: int) -> torch.Tensor:
+    board = base_board()
+    planes = torch.zeros(1, len(HEXES), HEX_FEAT_DIM)
+    for row, h in enumerate(HEXES):
+        color = board.hexes[h].color
+        planes[0, row, COLOR_INDEX.get(color, len(COLORS))] = 1  # river flag otherwise
+    planes[0, dwelling_at, len(COLORS) + 1 + BUILDING_INDEX["D"]] = 1
+    planes[0, dwelling_at, len(COLORS) + 1 + len(BUILDINGS)] = 1  # mover owns it
+    return planes
+
+
+@pytest.mark.parametrize(("depth", "sees_where"), [(0, False), (2, True)])
+def test_hex_summary_sees_where_a_building_stands(depth: int, sees_where: bool) -> None:
+    # Same building, same terrain colour, different neighbours: a pooled
+    # summary with no message passing cannot tell the two boards apart.
+    a, b = _same_colour_hexes_with_different_neighbourhoods()
+    torch.manual_seed(0)
+    summary = HexSummary(replace(VARIANTS["hybrid"], depth=depth)).eval()
+    with torch.no_grad():
+        here, there = summary(_board_planes(a)), summary(_board_planes(b))
+    assert here.shape == (1, VARIANTS["hybrid"].hex_summary)
+    assert (not torch.allclose(here, there, atol=1e-6)) is sees_where
+

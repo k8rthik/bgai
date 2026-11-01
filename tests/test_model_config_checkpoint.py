@@ -113,12 +113,20 @@ def test_fresh_config_reads_the_full_globals_vector() -> None:
     ).global_dim == GLOBAL_DIM
 
 
-@pytest.mark.parametrize("torso", ["resmlp", "hexgnn", "hexformer"])
+@pytest.mark.parametrize("torso", ["resmlp", "hexgnn", "hexformer", "hybrid"])
 def test_every_torso_honours_global_dim(torso: str) -> None:
     cfg = ModelConfig(hidden=32, embed=16, move_hidden=16, hex_dim=16, depth=1, torso=torso,
                       dropout=0.0, global_dim=GLOBAL_DIM_V1)
     logits, value = _forward(PolicyValueNet(cfg), GLOBAL_DIM)
     assert logits.shape == (3, 5) and torch.isfinite(value).all()
+
+
+def test_mlp_checkpoint_saved_before_hex_summary_existed_loads_strictly() -> None:
+    stored = {k: v for k, v in asdict(SMALL).items() if k != "hex_summary"}
+    ckpt = {"model": PolicyValueNet(SMALL).state_dict(), "config": {"model_config": stored}}
+    cfg = model_config_from_checkpoint(ckpt)
+    assert cfg.torso == "mlp"
+    PolicyValueNet(cfg).load_state_dict(ckpt["model"])
 
 
 def test_top_level_flags_win_over_the_stored_dict() -> None:
