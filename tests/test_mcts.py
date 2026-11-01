@@ -240,3 +240,15 @@ def test_root_choice_q_prefers_high_value_over_high_visits() -> None:
     agent._reuse_root = root
     choice2 = agent.choose_sim(root.sim, root.faction, root.offer, _random.Random(0))
     assert choice2 == root.offer[1], "q rule must pick the higher-Q move"
+
+
+def test_batched_search_runs_on_a_hybrid_torso() -> None:
+    torch.manual_seed(0)
+    net = PolicyValueNet(ModelConfig(hidden=64, embed=32, move_hidden=32, dropout=0.0,
+                                     torso="hybrid", hex_dim=16, depth=2, hex_summary=32))
+    agent = MCTSAgent(net=net, simulations=16, leaf_batch=4)
+    sim = new_game(load_setup("4pLeague_S10_D1L1_G1"))
+    faction, offer = decision(sim)
+    root = agent.search(sim)
+    assert root is not None and root.total_visits >= 16
+    assert agent.choose_sim(sim, faction, offer, random.Random(0)) in offer
