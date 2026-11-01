@@ -20,7 +20,7 @@ from torch import nn
 
 from bgai.training.encode_move import MOVE_FIELDS
 from bgai.training.encode_state import GLOBAL_DIM, GLOBAL_DIM_V1, HEX_FEAT_DIM
-from bgai.training.torsos import build_torso
+from bgai.training.torsos import build_torso, mlp_torso
 from bgai.training.vocab import FACTION_NAMES, HEXES
 
 # Every move field's id space (max id + 1); fields share one embedding
@@ -52,9 +52,12 @@ class ModelConfig:
     are the 2026-10 architecture sweep's candidates."""
     depth: int = 2
     """Residual blocks (``resmlp``) or message-passing / attention layers
-    (``hexgnn``/``hexformer``). Ignored by ``mlp``, whose two layers are fixed."""
+    (``hexgnn``/``hexformer``/``hybrid``). Ignored by ``mlp``, whose two
+    layers are fixed."""
     hex_dim: int = 64
-    """Per-hex token width for ``hexgnn``/``hexformer``."""
+    """Per-hex token width for ``hexgnn``/``hexformer``/``hybrid``."""
+    hex_summary: int = 128
+    """Width of the ``hybrid`` graph summary appended to the mlp's input."""
     heads: int = 4
     """Attention heads for ``hexformer``."""
     value_simplex: bool = False
@@ -93,7 +96,7 @@ class PolicyValueNet(nn.Module):
         if c.torso != "mlp":
             self.torso = build_torso(c, state_dim)
         else:
-            self.torso = self._mlp_torso(c, state_dim)
+            self.torso = mlp_torso(c, state_dim)
 
         offsets = torch.tensor(
             [sum(_FIELD_SIZES[:i]) for i in range(MOVE_FIELDS)], dtype=torch.long
@@ -115,20 +118,6 @@ class PolicyValueNet(nn.Module):
                 nn.Linear(c.embed, c.move_hidden), nn.SiLU(), nn.Linear(c.move_hidden, 8)
             )
         self.logit_scale = nn.Parameter(torch.tensor(1.0 / (c.embed**0.5)))
-
-    @staticmethod
-    def _mlp_torso(c: ModelConfig, state_dim: int) -> nn.Sequential:
-        """The original torso; its layer indices are every checkpoint's keys."""
-        return nn.Sequential(
-            nn.Linear(state_dim, c.hidden),
-            nn.LayerNorm(c.hidden),
-            nn.SiLU(),
-            nn.Dropout(c.dropout),
-            nn.Linear(c.hidden, c.hidden),
-            nn.LayerNorm(c.hidden),
-            nn.SiLU(),
-            nn.Linear(c.hidden, c.embed),
-        )
 
     def state_embedding(
         self, hex_planes: torch.Tensor, globals_: torch.Tensor, faction: torch.Tensor

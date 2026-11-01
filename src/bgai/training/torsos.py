@@ -4,9 +4,9 @@ Every torso maps (hex planes [B, H, F], globals [B, G], faction embedding
 [B, E_f]) to one state vector [B, embed]; the policy (dot product with
 move embeddings) and the value head are shared and unchanged.
 
-- ``mlp``: the original flattened MLP (built inline by ``PolicyValueNet``
-  so its parameter names -- ``torso.0`` ... ``torso.7`` -- stay those of
-  every checkpoint already on disk).
+- ``mlp``: the original flattened MLP (``mlp_torso``, held directly as
+  ``PolicyValueNet.torso`` so its parameter names -- ``torso.0`` ...
+  ``torso.7`` -- stay those of every checkpoint already on disk).
 - ``resmlp``: the same flattened input, ``depth`` pre-norm residual blocks.
   Asks whether the original is too shallow rather than too narrow.
 - ``hexgnn``: one token per hex (features + learned position + broadcast
@@ -15,6 +15,10 @@ move embeddings) and the value head are shared and unchanged.
   board's geometry, which the flattened MLP has to learn from data.
 - ``hexformer``: the same hex tokens plus one context token through a
   pre-norm transformer encoder: board structure learned, not given.
+- ``hybrid``: the ``mlp`` with a small message-passing net over the hex
+  graph alongside it. The graph's pooled summary is appended to the
+  mlp's flat input, so the mlp still sees every raw feature (the hex
+  replacements lost that) and the graph adds learned spatial context.
 """
 
 from __future__ import annotations
@@ -32,7 +36,9 @@ from bgai.training.vocab import HEXES
 if TYPE_CHECKING:
     from bgai.training.model import ModelConfig
 
-TORSOS = ("mlp", "resmlp", "hexgnn", "hexformer")
+TORSOS = ("mlp", "resmlp", "hexgnn", "hexformer", "hybrid")
+_OWNER = slice(HEX_FEAT_DIM - 4, HEX_FEAT_DIM)
+"""Mover-relative owner one-hot columns of a hex-plane row."""
 
 
 @lru_cache(maxsize=1)
@@ -46,6 +52,39 @@ def hex_adjacency() -> torch.Tensor:
         {(index[a], index[b]) for a in HEXES for b in adjacent.get(a, ()) if b in index and a != b}
     )
     return torch.tensor(pairs, dtype=torch.long).t().contiguous()
+
+
+def mlp_torso(cfg: ModelConfig, in_dim: int) -> nn.Sequential:
+    """The original torso; its layer indices are every checkpoint's keys."""
+    return nn.Sequential(
+        nn.Linear(in_dim, cfg.hidden),
+        nn.LayerNorm(cfg.hidden),
+        nn.SiLU(),
+        nn.Dropout(cfg.dropout),
+        nn.Linear(cfg.hidden, cfg.hidden),
+        nn.LayerNorm(cfg.hidden),
+        nn.SiLU(),
+        nn.Linear(cfg.hidden, cfg.embed),
+    )
+
+
+class _MeanNeighbours(nn.Module):
+    """Mean over each hex's static board neighbours, [B, H, d] -> [B, H, d].
+
+    A dense row-normalised [H, H] matmul: on one CPU thread it is 4x
+    faster than the gather + ``index_add_`` over the 592-edge list at
+    MCTS's leaf batch of 16, and 5x at batch 1."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        src, dst = hex_adjacency()
+        mean = torch.zeros(len(HEXES), len(HEXES))
+        mean[dst, src] = 1.0
+        mean /= mean.sum(1, keepdim=True).clamp(min=1.0)
+        self.register_buffer("mean", mean, persistent=False)
+
+    def forward(self, h: torch.Tensor) -> torch.Tensor:
+        return torch.matmul(self.mean, h)
 
 
 class ResidualMLP(nn.Module):
@@ -97,11 +136,7 @@ class HexGNN(nn.Module):
         super().__init__()
         d = cfg.hex_dim
         self.tokens = _HexTokens(cfg)
-        edges = hex_adjacency()
-        self.register_buffer("src", edges[0], persistent=False)
-        self.register_buffer("dst", edges[1], persistent=False)
-        degree = torch.bincount(edges[1], minlength=len(HEXES)).clamp(min=1).float()
-        self.register_buffer("inv_degree", (1.0 / degree).view(1, -1, 1), persistent=False)
+        self.neighbours = _MeanNeighbours()
         self.layers = nn.ModuleList(
             nn.Sequential(
                 nn.LayerNorm(2 * d), nn.Linear(2 * d, 2 * d), nn.SiLU(), nn.Linear(2 * d, d)
@@ -113,8 +148,7 @@ class HexGNN(nn.Module):
     def forward(self, hex_planes, globals_, faction_vec) -> torch.Tensor:
         h, ctx = self.tokens(hex_planes, globals_, faction_vec)
         for layer in self.layers:
-            agg = torch.zeros_like(h).index_add_(1, self.dst, h[:, self.src]) * self.inv_degree
-            h = h + layer(torch.cat([h, agg], dim=-1))
+            h = h + layer(torch.cat([h, self.neighbours(h)], dim=-1))
         return self.readout(torch.cat([h.mean(1), h.amax(1), ctx], dim=-1))
 
 
@@ -138,6 +172,47 @@ class HexFormer(nn.Module):
         return self.readout(torch.cat([out[:, 0], out[:, 1:].mean(1)], dim=-1))
 
 
+class HexSummary(nn.Module):
+    """Board-geometry summary [B, hex_summary] from the hex planes alone.
+
+    ``depth`` rounds of residual mean-neighbour message passing over the
+    static adjacency, then mean, max and per-owner mean pools (one per
+    mover-relative seat, from the planes' owner one-hot) through one
+    linear. Bridges are game state the hex planes do not carry, so the
+    graph has no bridge edges.
+    """
+
+    def __init__(self, cfg: ModelConfig) -> None:
+        super().__init__()
+        d = cfg.hex_dim
+        self.feat = nn.Linear(HEX_FEAT_DIM, d)
+        self.neighbours = _MeanNeighbours()
+        self.layers = nn.ModuleList(
+            nn.Sequential(nn.Linear(2 * d, d), nn.SiLU(), nn.Linear(d, d))
+            for _ in range(cfg.depth)
+        )
+        self.out = nn.Linear(6 * d, cfg.hex_summary)
+
+    def forward(self, hex_planes: torch.Tensor) -> torch.Tensor:
+        h = self.feat(hex_planes)
+        for layer in self.layers:
+            h = h + layer(torch.cat([h, self.neighbours(h)], dim=-1))
+        owner = hex_planes[..., _OWNER]
+        per_owner = torch.einsum("bhs,bhd->bsd", owner, h) / owner.sum(1).clamp(min=1).unsqueeze(-1)
+        return self.out(torch.cat([h.mean(1), h.amax(1), per_owner.flatten(1)], dim=-1))
+
+
+class HybridMLP(nn.Module):
+    def __init__(self, cfg: ModelConfig, state_dim: int) -> None:
+        super().__init__()
+        self.hex = HexSummary(cfg)
+        self.mlp = mlp_torso(cfg, state_dim + cfg.hex_summary)
+
+    def forward(self, hex_planes, globals_, faction_vec) -> torch.Tensor:
+        flat = hex_planes.flatten(start_dim=1)
+        return self.mlp(torch.cat([flat, globals_, faction_vec, self.hex(hex_planes)], dim=-1))
+
+
 def build_torso(cfg: ModelConfig, state_dim: int) -> nn.Module:
     """A non-default torso (``mlp`` is built inline by ``PolicyValueNet``)."""
     if cfg.torso == "resmlp":
@@ -146,4 +221,6 @@ def build_torso(cfg: ModelConfig, state_dim: int) -> nn.Module:
         return HexGNN(cfg)
     if cfg.torso == "hexformer":
         return HexFormer(cfg)
+    if cfg.torso == "hybrid":
+        return HybridMLP(cfg, state_dim)
     raise ValueError(f"unknown torso {cfg.torso!r}; expected one of {TORSOS}")
