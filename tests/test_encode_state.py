@@ -551,3 +551,150 @@ def test_edges_skip_built_hexes_and_price_giants_transforms_at_two_spades() -> N
     red = sum(board.hexes[h].color == "red" for h in ring)
     targets = _plan(encode_state(giants_state, "giants").globals, 0)["targets"]
     assert targets == [red, 0, len(ring) - red, 0]
+
+
+# -- rivals block (encoding v5) -----------------------------------------------
+
+
+def _rivals(globals_: np.ndarray, seat: int) -> dict[str, list[int]]:
+    block = globals_[es._RIVAL_BASE + seat * es.RIVAL_SEAT_BLOCK :][: es.RIVAL_SEAT_BLOCK].tolist()
+    return {
+        # usable power now, power that fills bowl 3
+        "power": block[es._RIVAL_POWER : es._RIVAL_LEECH],
+        # leech power opponents within one spade would offer, hexes offering it
+        "leech": block[es._RIVAL_LEECH : es._RIVAL_CONTESTED],
+        # land this seat and an opponent reach, at this seat's cost 0, 1, 2+
+        "contested": block[es._RIVAL_CONTESTED : es._RIVAL_AT_CLUSTER],
+        "at_cluster": block[es._RIVAL_AT_CLUSTER],
+        "threat": block[es._RIVAL_THREAT],
+    }
+
+
+def _rival_context(globals_: np.ndarray) -> tuple[dict[str, int], list[int]]:
+    coins = globals_[es._CTX_BON_COINS : es._CTX_ACT_CONTEST].tolist()
+    return dict(zip(es._BON_IDS, coins, strict=True)), globals_[es._CTX_ACT_CONTEST :].tolist()
+
+
+def test_rivals_block_on_a_replayed_round_four_state() -> None:
+    state = next(
+        s for s, _, c in _decisions("4pLeague_S10_D1L1_G1") if c.raw == "upgrade loc=G5 building=TP"
+    )
+    g = encode_state(state, "darklings").globals
+    darklings, nomads, mermaids, engineers = (_rivals(g, seat) for seat in range(4))
+    # darklings 0/7/0 burn to 3 and fill bowl 3 with 7. Of the land next to
+    # them only D7 (red) is one spade from an opponent, engineers' gray; it
+    # touches the E10 sanctuary (3). They share D8, F7 (brown, 1 spade from
+    # black) and D7 (red), H6 (gray, 3 spades) with an opponent's reach; F7
+    # and H6 border the G5-G6-H7-I10 cluster. Nothing they reach within a
+    # spade borders an opponent's best cluster.
+    assert darklings == {
+        "power": [3, 7],
+        "leech": [3, 1],
+        "contested": [0, 2, 2],
+        "at_cluster": 2,
+        "threat": 0,
+    }
+    assert nomads["power"] == [3, 5]  # 0/5/1
+    assert mermaids["power"] == [2, 5]  # 0/5/0
+    assert engineers["power"] == [3, 8]  # 1/6/0: 2 * 1 + 6 fills bowl 3
+    coins, contest = _rival_context(g)
+    # BON1, BON7, BON9, BON10 are held; BON2, BON6, BON8 are not in this game
+    assert coins == {**dict.fromkeys(es._BON_IDS, 0), "BON3": 1, "BON4": 3, "BON5": 1}
+    # ACT1 and ACT4 are taken; nomads (3) and engineers (3) can pay ACT2's 3,
+    # mermaids (2) cannot, nobody else reaches 4
+    assert contest == [0, 2, 0, 0, 0, 0]
+
+
+def test_bonus_coins_read_only_tiles_left_in_the_pool() -> None:
+    state = _blank()
+    pool = state.setup.bonus_tiles
+    outside = next(t for t in es._BON_IDS if t not in pool)
+    piled = replace(state, bonus_coins={**state.bonus_coins, pool[0]: 2, outside: 4})
+    coins = _rival_context(encode_state(piled, "nomads").globals)[0]
+    assert coins[pool[0]] == 2 and coins[outside] == 0
+    held = _with(piled, "engineers", bonus=pool[0])
+    assert _rival_context(encode_state(held, "nomads").globals)[0][pool[0]] == 0
+
+
+def test_power_action_contest_counts_other_unpassed_seats_that_can_pay() -> None:
+    state = _blank()
+    state = _with(state, "darklings", power=Power(0, 0, 6))
+    state = _with(state, "nomads", power=Power(0, 4, 4))  # burns to 6
+    state = _with(state, "mermaids", power=Power(0, 1, 3))  # 3: bowl 2 cannot burn 1
+    state = _with(state, "engineers", power=Power(0, 0, 6), passed=True)
+    # ACT1..ACT6 cost 3, 3, 4, 4, 4, 6; the mover never bids against itself
+    assert _rival_context(encode_state(state, "darklings").globals)[1] == [2, 2, 1, 1, 1, 1]
+    assert _rival_context(encode_state(state, "mermaids").globals)[1] == [2, 2, 2, 2, 2, 2]
+    taken = replace(state, power_actions_taken=frozenset({"ACT2", "ACT6"}))
+    assert _rival_context(encode_state(taken, "darklings").globals)[1] == [2, 0, 1, 1, 1, 0]
+    dropped = _with(state, "nomads", dropped=True)
+    assert _rival_context(encode_state(dropped, "darklings").globals)[1] == [1, 1, 0, 0, 0, 0]
+
+
+def test_rival_power_counts_burnable_bowl_two_and_what_fills_bowl_three() -> None:
+    state = _with(_blank(), "nomads", power=Power(2, 5, 1))
+    assert _rivals(encode_state(state, "nomads").globals, 0)["power"] == [1 + 2, 2 * 2 + 5]
+
+
+def _two_apart() -> tuple[str, str, list[str]]:
+    """Two land hexes with no river around them and exactly two land
+    neighbours in common: (a, b, the common neighbours)."""
+    board = base_board()
+
+    def inland(h: str) -> bool:
+        return all(board.hexes[n].color != RIVER for n in board.adjacent[h])
+
+    for a in filter(inland, sorted(board.land_hexes())):
+        for b in filter(inland, sorted(board.land_hexes())):
+            common = sorted(board.adjacent[a] & board.adjacent[b])
+            if b != a and b not in board.adjacent[a] and len(common) == 2:
+                return a, b, common
+    raise AssertionError("no inland pair two apart")
+
+
+def _facing_engineers(round_: int, building: str = "D") -> GameState:
+    """Darklings' ``building`` at a, engineers' dwelling at b. Every hex
+    around them is black except one common neighbour, gray: the gray one
+    costs engineers 0 spades and darklings 3, the black one the reverse."""
+    board = base_board()
+    a, b, (gray, _) = _two_apart()
+    around = (board.adjacent[a] | board.adjacent[b]) - {a, b}
+    blank = _blank()
+    colours = {**dict.fromkeys(around, "black"), gray: "gray"}
+    hexes = {**blank.hexes, **{h: replace(blank.hexes[h], color=c) for h, c in colours.items()}}
+    state = replace(blank, hexes=hexes, round=round_)
+    state = _build_home(state, "darklings", a, building)
+    return _build_home(state, "engineers", b, "D")
+
+
+def test_leech_intake_needs_an_opponent_within_one_spade_and_a_live_round() -> None:
+    # only the gray hex next to darklings is within a spade of engineers
+    state = _facing_engineers(round_=1)
+    assert _rivals(encode_state(state, "darklings").globals, 0)["leech"] == [1, 1]
+    temple = _facing_engineers(round_=1, building="TE")
+    assert _rivals(encode_state(temple, "darklings").globals, 0)["leech"] == [2, 1]
+    # the black common neighbour costs darklings 0 and touches engineers' b
+    assert _rivals(encode_state(state, "engineers").globals, 0)["leech"] == [1, 1]
+    setup = _facing_engineers(round_=0)
+    assert _rivals(encode_state(setup, "darklings").globals, 0)["leech"] == [0, 0]
+    gone = _with(state, "engineers", dropped=True)
+    assert _rivals(encode_state(gone, "darklings").globals, 0)["leech"] == [0, 0]
+
+
+def test_contested_land_and_town_threats_read_both_seats_reach() -> None:
+    state = _facing_engineers(round_=1)
+    darklings = _rivals(encode_state(state, "darklings").globals, 0)
+    # both common neighbours are contested whatever engineers pay: black at
+    # 0 spades and gray at 3 for darklings, both next to darklings' cluster;
+    # the black one, 0 spades, borders engineers' cluster at b
+    assert darklings["contested"] == [1, 0, 1]
+    assert darklings["at_cluster"] == 2
+    assert darklings["threat"] == 1
+    g = encode_state(state, "engineers").globals
+    engineers = _rivals(g, 0)
+    assert engineers["contested"] == [1, 0, 1]
+    assert engineers["threat"] == 1  # the gray one, 0 spades, borders a
+    assert _rivals(g, es._seat_order(state, "engineers").index("darklings")) == darklings
+    gone = _with(state, "engineers", dropped=True)
+    alone = _rivals(encode_state(gone, "darklings").globals, 0)
+    assert alone["contested"] == [0, 0, 0] and alone["threat"] == 0
