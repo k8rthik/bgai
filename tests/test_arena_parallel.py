@@ -36,7 +36,9 @@ def test_table_indices_selects_a_shard(monkeypatch) -> None:
         agents=agents, base_seats=seats, n_tables=4, seed=11, table_indices=[2, 3]
     )
     assert len(shard.results) == len(full.results) // 2
-    fingerprint = lambda r: (r.setup_game_id, dict(r.vps), dict(r.ranks), r.error)
+    def fingerprint(r):
+        return (r.setup_game_id, dict(r.vps), dict(r.ranks), r.error)
+
     full_tail = [fingerprint(r) for r in full.results[len(full.results) // 2 :]]
     shard_all = [fingerprint(r) for r in shard.results]
     assert shard_all == full_tail
@@ -79,7 +81,9 @@ def test_parallel_matches_sequential_exactly() -> None:
         spec=spec, base_seats=seats, n_tables=3, seed=42, workers=3
     )
 
-    fingerprint = lambda rs: [(r.setup_game_id, dict(r.vps), dict(r.ranks)) for r in rs]
+    def fingerprint(rs):
+        return [(r.setup_game_id, dict(r.vps), dict(r.ranks)) for r in rs]
+
     assert fingerprint(par.results) == fingerprint(seq.results)
     for name in seq.ratings:
         assert par.ratings[name].mu == pytest.approx(seq.ratings[name].mu)

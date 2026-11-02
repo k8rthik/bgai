@@ -109,7 +109,7 @@ def test_illegal_action_terminates_with_the_penalty() -> None:
 def test_episode_access_before_reset_is_an_error() -> None:
     env = make_single_env(player_count=4)
     with pytest.raises(EnvStateError, match="not been reset"):
-        env.episode
+        _ = env.episode
 
 
 def test_learner_seat_is_validated() -> None:

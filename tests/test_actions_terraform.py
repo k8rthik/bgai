@@ -467,7 +467,8 @@ def test_transform_across_tunnel_is_free_for_a_hex_already_teleported_to_this_tu
     after = s2.factions["dwarves"]
     assert after.workers == before.workers  # no tunnel W charge, already paid
     assert after.vp == before.vp  # no tunnel VP gain, already paid
-    assert after.spades_available == before.spades_available - 1  # recolor's own spade cost still applies
+    # recolor's own spade cost still applies
+    assert after.spades_available == before.spades_available - 1
 
 
 def test_giants_corpus_transforms_never_target_non_home_color() -> None:

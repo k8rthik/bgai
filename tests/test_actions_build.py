@@ -237,7 +237,9 @@ def test_build_skips_teleport_fee_for_a_hex_already_teleported_to_this_turn() ->
     s = _with_dwarves(_state())
     s = _place(s, "dwarves", a, "D")
     s = _clear(s, "dwarves", b)  # already dwarves' color -- tf_needed=False
-    s = replace(s, factions={**s.factions, "dwarves": replace(s.factions["dwarves"], teleported_hex=b)})
+    s = replace(
+        s, factions={**s.factions, "dwarves": replace(s.factions["dwarves"], teleported_hex=b)}
+    )
     before = s.factions["dwarves"]
     s2 = handle_build(s, "dwarves", _cmd("build", loc=b))
     after = s2.factions["dwarves"]
@@ -339,7 +341,13 @@ def test_build_enqueues_leech_offers_for_adjacent_opponent() -> None:
     s = _clear(s, "engineers", TARGET)
     s2 = handle_build(s, "engineers", _cmd("build", loc=TARGET))
     assert s2.pending == (
-        PendingDecision(faction="darklings", kind="leech", amount=2, source="engineers", options=(TARGET,)),
+        PendingDecision(
+            faction="darklings",
+            kind="leech",
+            amount=2,
+            source="engineers",
+            options=(TARGET,),
+        ),
     )
 
 

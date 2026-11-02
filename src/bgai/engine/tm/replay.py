@@ -99,7 +99,10 @@ DecisionHook = Callable[[GameState, str, ParsedCommand], None]
 ApplyHook = Callable[[GameState, str, ParsedCommand, GameState, "str | None"], None]
 
 _MAIN_TRACK_VERBS = frozenset(
-    {"build", "upgrade", "action", "advance", "pass", "send", "dig", "transform", "bridge", "connect"}
+    {
+        "build", "upgrade", "action", "advance", "pass",
+        "send", "dig", "transform", "bridge", "connect",
+    }
 )
 _OTHER_INCOME_VERBS = frozenset({"other_income_for_faction", "all_income_for_faction"})
 _CULT_INCOME_VERBS = frozenset({"cult_income_for_faction", "all_income_for_faction"})
@@ -140,7 +143,8 @@ class ReplayResult:
 # --------------------------------------------------------------------------
 
 _COMMAND_FIELDS = (
-    "loc", "loc2", "building", "tile", "cult", "color", "target", "reason", "res1", "res2", "n1", "n2",
+    "loc", "loc2", "building", "tile", "cult", "color", "target", "reason",
+    "res1", "res2", "n1", "n2",
 )
 
 
@@ -228,7 +232,9 @@ def _row_mismatches(
 # --------------------------------------------------------------------------
 
 
-def _apply_pending_drops(state: GameState, row: int, dropped_at_row: Mapping[str, int]) -> GameState:
+def _apply_pending_drops(
+    state: GameState, row: int, dropped_at_row: Mapping[str, int]
+) -> GameState:
     """Apply every faction's drop event whose exact ledger row
     (``GameSetup.dropped_at_row``, sourced straight from the raw ledger's
     own ``"<faction> dropped from the game"`` comment) the replay has now
@@ -430,7 +436,9 @@ def _ensure_actions_phase_started(state: GameState, cmds: tuple[ParsedCommand, .
     return state
 
 
-def _cult_income_pending_later(income_rows: list[tuple[int, str, str]], row: int, faction: str) -> bool:
+def _cult_income_pending_later(
+    income_rows: list[tuple[int, str, str]], row: int, faction: str
+) -> bool:
     """Scans ``income_rows`` (precomputed once per game: every
     ``(row, faction, verb)`` for the three income verbs, sorted by row)
     forward from just past ``row`` for ``faction``'s own
@@ -510,7 +518,9 @@ def _ensure_cult_income_landed(
     return state, cult_income_done
 
 
-def _grant_missing_cult_income(state: GameState, all_factions: set[str], cult_income_done: set[str]) -> GameState:
+def _grant_missing_cult_income(
+    state: GameState, all_factions: set[str], cult_income_done: set[str]
+) -> GameState:
     """Retroactively grant ``cult_income_for_faction`` (``round_flow.
     grant_missing_cult_income``) to any *live* faction not yet in
     ``cult_income_done`` -- called right before either place in
@@ -721,7 +731,9 @@ def replay_game(
             if len(mismatches) >= stop_after:
                 break
 
-    return ReplayResult(game_id=game_id, rows_checked=rows_checked, mismatches=tuple(mismatches), error=None)
+    return ReplayResult(
+        game_id=game_id, rows_checked=rows_checked, mismatches=tuple(mismatches), error=None
+    )
 
 
 # --------------------------------------------------------------------------
@@ -759,7 +771,9 @@ def _max_row_reached(moves_df: pl.DataFrame, game_id: str, rows_checked: int) ->
         .sort("row")["row"]
         .to_list()
     )
-    return distinct_rows[rows_checked - 1] if rows_checked <= len(distinct_rows) else distinct_rows[-1]
+    return (
+        distinct_rows[rows_checked - 1] if rows_checked <= len(distinct_rows) else distinct_rows[-1]
+    )
 
 
 def _faction_pass_rates(
@@ -771,17 +785,22 @@ def _faction_pass_rates(
     max_row = _max_row_reached(moves_df, result.game_id, result.rows_checked)
     if max_row is None:
         return {}
-    game_deltas = deltas_df.filter((pl.col("game_id") == result.game_id) & (pl.col("row") <= max_row))
+    game_deltas = deltas_df.filter(
+        (pl.col("game_id") == result.game_id) & (pl.col("row") <= max_row)
+    )
     totals = Counter(game_deltas["faction"].to_list())
     mismatched_rows: dict[str, set[int]] = {}
     for m in result.mismatches:
         mismatched_rows.setdefault(m.faction, set()).add(m.row)
     return {
-        faction: (total - len(mismatched_rows.get(faction, ())), total) for faction, total in totals.items()
+        faction: (total - len(mismatched_rows.get(faction, ())), total)
+        for faction, total in totals.items()
     }
 
 
-def _print_report(results: list[ReplayResult], moves_df: pl.DataFrame, deltas_df: pl.DataFrame) -> None:
+def _print_report(
+    results: list[ReplayResult], moves_df: pl.DataFrame, deltas_df: pl.DataFrame
+) -> None:
     all_mismatches: list[Mismatch] = []
     faction_clean: Counter[str] = Counter()
     faction_total: Counter[str] = Counter()
@@ -832,7 +851,9 @@ def _write_report(path: str, results: list[ReplayResult]) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description="Replay crawled games against apply() + the deltas oracle.")
+    parser = argparse.ArgumentParser(
+        description="Replay crawled games against apply() + the deltas oracle."
+    )
     parser.add_argument("--limit", type=int, default=10)
     parser.add_argument("--game-id", type=str, default=None)
     parser.add_argument("--report", type=str, default=None)

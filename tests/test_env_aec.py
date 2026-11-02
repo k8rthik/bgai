@@ -73,7 +73,7 @@ def test_seat_identity_is_unavailable_before_reset() -> None:
     with pytest.raises(EnvStateError, match="reset"):
         env.faction_of("player_0")
     with pytest.raises(EnvStateError, match="not been reset"):
-        env.episode
+        _ = env.episode
 
 
 def test_unknown_agent_is_rejected() -> None:
@@ -255,7 +255,7 @@ def test_the_wrapped_env_is_playable() -> None:
     env = wrapped_env(EnvConfig(player_count=2))
     rng = random.Random(17)
     env.reset(seed=17)
-    for agent in env.agent_iter():
+    for _agent in env.agent_iter():
         obs, _, terminated, truncated, _ = env.last()
         if terminated or truncated:
             env.step(None)

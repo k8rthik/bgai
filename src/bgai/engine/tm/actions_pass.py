@@ -307,7 +307,9 @@ def _cluster_key(cluster: frozenset[str]) -> str:
     return ",".join(sorted(cluster))
 
 
-def _rivers_between(state: GameState, loc: str, loc2: str, cmd: ParsedCommand, faction: str) -> list[str]:
+def _rivers_between(
+    state: GameState, loc: str, loc2: str, cmd: ParsedCommand, faction: str
+) -> list[str]:
     """Every river hex adjacent to *both* ``loc`` and ``loc2`` --
     ``commands.pm``'s ``command_connect`` (930-967) is fully generic over
     an arbitrary ``@hexes`` list, finding whichever river hex is adjacent
@@ -331,7 +333,9 @@ def _rivers_between(state: GameState, loc: str, loc2: str, cmd: ParsedCommand, f
     board = base_board()
     if loc not in board.adjacent or loc2 not in board.adjacent:
         raise EngineError(f"unknown hex {loc!r} or {loc2!r}", state=state, faction=faction, cmd=cmd)
-    return sorted(h for h in board.adjacent[loc] & board.adjacent[loc2] if board.hexes[h].color == RIVER)
+    return sorted(
+        h for h in board.adjacent[loc] & board.adjacent[loc2] if board.hexes[h].color == RIVER
+    )
 
 
 def handle_connect(state: GameState, faction: str, cmd: ParsedCommand) -> GameState:

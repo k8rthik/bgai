@@ -213,7 +213,11 @@ def test_advance_after_row_grants_missing_cult_income_before_early_end_of_round(
     s = _round_flow_state()
     factions = dict(s.factions)
     factions["darklings"] = replace(factions["darklings"], coins=0)
-    s = replace(s, factions=factions, cults={**s.cults, "darklings": {**s.cults["darklings"], "EARTH": 4}})
+    s = replace(
+        s,
+        factions=factions,
+        cults={**s.cults, "darklings": {**s.cults["darklings"], "EARTH": 4}},
+    )
 
     other_income_done: set[str] = set()
     cult_income_done: set[str] = {"engineers", "nomads", "mermaids"}  # darklings' row never arrives
@@ -234,7 +238,11 @@ def test_advance_after_row_skips_missing_cult_income_for_a_dropped_faction() -> 
     s = _round_flow_state()
     factions = dict(s.factions)
     factions["darklings"] = replace(factions["darklings"], coins=0, dropped=True)
-    s = replace(s, factions=factions, cults={**s.cults, "darklings": {**s.cults["darklings"], "EARTH": 4}})
+    s = replace(
+        s,
+        factions=factions,
+        cults={**s.cults, "darklings": {**s.cults["darklings"], "EARTH": 4}},
+    )
 
     cult_income_done: set[str] = {"engineers", "nomads", "mermaids"}
     s2, _, _ = _advance_after_row(
@@ -281,7 +289,11 @@ def test_ensure_cult_income_landed_does_not_double_grant_a_row_pending_later() -
     s = _round_flow_state()
     factions = dict(s.factions)
     factions["darklings"] = replace(factions["darklings"], coins=0)
-    s = replace(s, factions=factions, cults={**s.cults, "darklings": {**s.cults["darklings"], "EARTH": 4}})
+    s = replace(
+        s,
+        factions=factions,
+        cults={**s.cults, "darklings": {**s.cults["darklings"], "EARTH": 4}},
+    )
     income_rows = [(329, "darklings", "cult_income_for_faction")]
 
     s2, cult_income_done = _ensure_cult_income_landed(
@@ -295,8 +307,13 @@ def test_ensure_cult_income_landed_grants_a_genuinely_missing_row() -> None:
     s = _round_flow_state()
     factions = dict(s.factions)
     factions["darklings"] = replace(factions["darklings"], coins=0)
-    s = replace(s, factions=factions, cults={**s.cults, "darklings": {**s.cults["darklings"], "EARTH": 4}})
-    income_rows = [(151, "mermaids", "other_income_for_faction")]  # batch ends, darklings never in it
+    s = replace(
+        s,
+        factions=factions,
+        cults={**s.cults, "darklings": {**s.cults["darklings"], "EARTH": 4}},
+    )
+    # batch ends, darklings never in it
+    income_rows = [(151, "mermaids", "other_income_for_faction")]
 
     s2, cult_income_done = _ensure_cult_income_landed(
         s, "darklings", (_cmd("transform"),), set(), 147, income_rows

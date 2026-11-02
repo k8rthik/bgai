@@ -29,7 +29,9 @@ def _batch(n: int = 4, n_cand: int = 6) -> dict[str, torch.Tensor]:
 def test_forward_shapes_and_masking() -> None:
     net = PolicyValueNet(ModelConfig(hidden=64, embed=32, move_hidden=32))
     b = _batch()
-    logits, value = net(b["hex_planes"], b["globals"], b["faction"], b["candidates"], b["cand_mask"])
+    logits, value = net(
+        b["hex_planes"], b["globals"], b["faction"], b["candidates"], b["cand_mask"]
+    )
     assert logits.shape == (4, 6) and value.shape == (4, 4)
     assert torch.isinf(logits[:, -2:]).all() and (logits[:, -2:] < 0).all()
     assert logits.argmax(dim=-1).max().item() < 4  # never picks padding

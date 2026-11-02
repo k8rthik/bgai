@@ -41,7 +41,8 @@ def _root(agent: MCTSAgent):
 def test_top_k_zero_leaves_every_move_selectable(agent: MCTSAgent) -> None:
     agent.top_k = 0
     root, offer = _root(agent)
-    chosen = {agent._select(root) for _ in range(len(offer) * 3)}
+    for _ in range(len(offer) * 3):
+        agent._select(root)
     assert len(offer) > 4
     # with no pruning nothing is structurally excluded
     assert agent._allowed(root) is None

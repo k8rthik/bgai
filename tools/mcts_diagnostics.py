@@ -100,7 +100,10 @@ def _paired_run(a, b, n_tables: int, seed: int = SEED):
 
 
 def diagnostic_a(tables: int) -> None:
-    print(f"# Diagnostic A -- leaf value blend sweep, 64 sims, {tables} tables ({tables*4} games/cell)")
+    print(
+        f"# Diagnostic A -- leaf value blend sweep, 64 sims, {tables} tables "
+        f"({tables*4} games/cell)"
+    )
     for w in (0.0, 0.25, 0.5, 1.0):
         mcts = MCTSAgent(CKPT, name=f"mcts_w{w:g}", simulations=64, value_blend_w=w)
         imitation = ImitationAgent(CKPT, name="imitation")

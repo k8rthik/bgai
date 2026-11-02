@@ -94,7 +94,13 @@ def test_offers_for_build_basic_amount_and_source() -> None:
     s = _seeded()
     offers = offers_for_build(s, "engineers", TARGET)
     assert offers == (
-        PendingDecision(faction="darklings", kind="leech", amount=2, source="engineers", options=(TARGET,)),
+        PendingDecision(
+            faction="darklings",
+            kind="leech",
+            amount=2,
+            source="engineers",
+            options=(TARGET,),
+        ),
     )
 
 
@@ -118,7 +124,13 @@ def test_offers_for_build_capped_by_gainable() -> None:
     )  # gainable=2
     offers = offers_for_build(s, "engineers", TARGET)
     assert offers == (
-        PendingDecision(faction="darklings", kind="leech", amount=2, source="engineers", options=(TARGET,)),
+        PendingDecision(
+            faction="darklings",
+            kind="leech",
+            amount=2,
+            source="engineers",
+            options=(TARGET,),
+        ),
     )
 
 
@@ -129,7 +141,13 @@ def test_offers_for_build_zero_gainable_still_enqueues_an_offer() -> None:
     s = with_faction(s, "darklings", replace(s.factions["darklings"], power=Power(0, 0, 12)))
     offers = offers_for_build(s, "engineers", TARGET)
     assert offers == (
-        PendingDecision(faction="darklings", kind="leech", amount=0, source="engineers", options=(TARGET,)),
+        PendingDecision(
+            faction="darklings",
+            kind="leech",
+            amount=0,
+            source="engineers",
+            options=(TARGET,),
+        ),
     )
 
 
@@ -350,8 +368,20 @@ def test_leech_matches_offer_by_live_actual_when_no_offer_amount_equals_the_requ
     s = replace(
         s,
         pending=(
-            PendingDecision(faction="darklings", kind="leech", amount=0, source="nomads", options=("A1",)),
-            PendingDecision(faction="darklings", kind="leech", amount=1, source="nomads", options=("A2",)),
+            PendingDecision(
+                faction="darklings",
+                kind="leech",
+                amount=0,
+                source="nomads",
+                options=("A1",),
+            ),
+            PendingDecision(
+                faction="darklings",
+                kind="leech",
+                amount=1,
+                source="nomads",
+                options=("A2",),
+            ),
         ),
     )
     s2 = handle_leech(s, "darklings", _cmd("leech", n1=2, target="nomads"))
@@ -359,7 +389,13 @@ def test_leech_matches_offer_by_live_actual_when_no_offer_amount_equals_the_requ
     assert s2.factions["darklings"].vp == 20  # actual == 1 -> pay actual-1 == 0 VP
     # The amount-1 offer (A2) was consumed; the amount-0 offer (A1) is still queued.
     assert s2.pending == (
-        PendingDecision(faction="darklings", kind="leech", amount=0, source="nomads", options=("A1",)),
+        PendingDecision(
+            faction="darklings",
+            kind="leech",
+            amount=0,
+            source="nomads",
+            options=("A1",),
+        ),
     )
 
 

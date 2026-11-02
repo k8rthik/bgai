@@ -73,7 +73,10 @@ def main() -> None:
             t0 = time.perf_counter()
             choice = agent.choose_sim(sim, faction, offer, rng)
             agent.note_advance(choice)
-            print(f">> AGENT ({faction}, {time.perf_counter() - t0:.1f}s): {render_command(choice)}")
+            print(
+                f">> AGENT ({faction}, {time.perf_counter() - t0:.1f}s): "
+                f"{render_command(choice)}"
+            )
             sim = advance(sim, choice)
             continue
         while True:

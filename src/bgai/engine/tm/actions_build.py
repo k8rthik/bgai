@@ -592,7 +592,9 @@ def handle_build(state: GameState, faction: str, cmd: ParsedCommand) -> GameStat
 
     fs = replace(fs, buildings={**fs.buildings, "D": fs.buildings["D"] | {hex_key}})
     if not setup:
-        fs = replace(fs, vp=fs.vp + _favor_tile_vp(fs, "D") + _current_score_tile_vp(state, "D", "build"))
+        fs = replace(
+            fs, vp=fs.vp + _favor_tile_vp(fs, "D") + _current_score_tile_vp(state, "D", "build")
+        )
     new_hexes = dict(state.hexes)
     new_hexes[hex_key] = replace(hex_state, building="D", owner=faction)
     new_state = replace(with_faction(state, faction, fs), hexes=new_hexes)

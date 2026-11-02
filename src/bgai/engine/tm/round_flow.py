@@ -297,7 +297,9 @@ from bgai.engine.tm.state import FactionState, GameState, Phase, with_faction
 _INCOME_RESOURCE_ATTR: dict[str, str] = {"C": "coins", "W": "workers"}
 
 
-def _apply_spade_income_bonus(state: GameState, faction: str, fs: FactionState, spades: int) -> FactionState:
+def _apply_spade_income_bonus(
+    state: GameState, faction: str, fs: FactionState, spades: int
+) -> FactionState:
     """``actions_build.py``'s/``actions_terraform.py``'s/
     ``actions_power.py``'s identically-named-in-spirit helper
     (``_apply_spade_gain_bonus``/``_apply_extra_dig_gain``), a fifth
@@ -671,7 +673,9 @@ def start_setup(state: GameState) -> GameState:
     return replace(state, turn_order=_setup_dwellings_order(state.setup), active_index=0)
 
 
-def _first_live_setup_index(state: GameState, turn_order: tuple[str, ...], start: int) -> int | None:
+def _first_live_setup_index(
+    state: GameState, turn_order: tuple[str, ...], start: int
+) -> int | None:
     """First index ``>= start`` in ``turn_order`` whose faction is not
     (yet) ``FactionState.dropped`` -- ``None`` if every remaining entry
     belongs to a dropped faction. ``commands.pm``'s ``drop-faction``

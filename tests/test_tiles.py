@@ -130,7 +130,9 @@ def test_scored_vp_matches_reference_game_round_1_tp_upgrade() -> None:
     ``TP >> 3`` (``vp={"TP": 3}``, ``vp_mode="build"``) -- replay row 47's
     ``upgrade F6 to TP`` jumps engineers' VP by exactly 3 with no companion
     ledger row (task-13 report)."""
-    tile = ScoringTile(cult="WATER", req=4, vp_mode="build", vp=(("TP", 3),), cult_income=(("SPADE", 1),))
+    tile = ScoringTile(
+        cult="WATER", req=4, vp_mode="build", vp=(("TP", 3),), cult_income=(("SPADE", 1),)
+    )
     assert scored_vp(tile, "TP", "build") == 3
     # Wrong mode (this is a build-mode tile, not a gain-mode one): no VP.
     assert scored_vp(tile, "TP", "gain") == 0

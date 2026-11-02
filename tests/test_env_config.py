@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import FrozenInstanceError
+
 import pytest
 
 from bgai.env.config import (
@@ -39,7 +41,7 @@ def test_unsupported_player_counts_are_rejected(count: int) -> None:
 
 def test_config_is_frozen() -> None:
     config = EnvConfig()
-    with pytest.raises(Exception):  # FrozenInstanceError
+    with pytest.raises(FrozenInstanceError):
         config.player_count = 2  # type: ignore[misc]
 
 
