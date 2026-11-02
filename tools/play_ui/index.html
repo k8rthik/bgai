@@ -1,0 +1,652 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Terra Mystica vs Bot</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;600;700&family=Source+Sans+3:wght@400;600&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* Layout: play desk. Board left, your decision and the bot log right, the four seats in a strip below. */
+:root {
+  --bg: #eef1f3;
+  --panel: #ffffff;
+  --ink: #1d2730;
+  --muted: #5d6b77;
+  --line: #d3dae0;
+  --accent: #0f6b74;
+  --accent-soft: #d6ecee;
+  --mark: #b4471f;
+  --mark-soft: #f6e1d8;
+  --board-bg: #dfe5e9;
+  --hex-edge: rgba(29, 39, 48, 0.28);
+  --river: #9fc8dc;
+  --t-yellow: #e7c752; --t-brown: #a7784a; --t-black: #3d3a3a; --t-blue: #3f7fc4;
+  --t-green: #4f9a4f; --t-gray: #9aa0a6; --t-red: #c4443a;
+  --f-display: "Barlow Semi Condensed", "Arial Narrow", system-ui, sans-serif;
+  --f-body: "Source Sans 3", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --f-data: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #141a1f; --panel: #1c242b; --ink: #e3e9ee; --muted: #93a2ae; --line: #2e3a44;
+    --accent: #5cc3cc; --accent-soft: #173a3e; --mark: #f08a5d; --mark-soft: #3d2419;
+    --board-bg: #10161a; --hex-edge: rgba(0, 0, 0, 0.55); --river: #2f5f78;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #141a1f; --panel: #1c242b; --ink: #e3e9ee; --muted: #93a2ae; --line: #2e3a44;
+  --accent: #5cc3cc; --accent-soft: #173a3e; --mark: #f08a5d; --mark-soft: #3d2419;
+  --board-bg: #10161a; --hex-edge: rgba(0, 0, 0, 0.55); --river: #2f5f78;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--ink); font-family: var(--f-body); font-size: 15px; line-height: 1.45;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 16px 32px;
+}
+h1, h2, h3 { font-family: var(--f-display); margin: 0; text-wrap: balance; letter-spacing: 0.01em; }
+h1 { font-size: 1.6rem; font-weight: 700; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+h2 { font-size: 1.15rem; font-weight: 600; }
+.label { font-family: var(--f-display); text-transform: uppercase; letter-spacing: 0.08em; font-size: 0.72rem; color: var(--muted); font-weight: 600; }
+.num { font-family: var(--f-data); font-variant-numeric: tabular-nums; }
+button, select, input { font: inherit; color: inherit; }
+button { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px; cursor: pointer; }
+button:hover:not(:disabled) { border-color: var(--accent); }
+button:disabled { opacity: 0.5; cursor: default; }
+button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--panel); font-weight: 600; }
+select, input[type="text"], input[type="search"] { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; min-width: 0; }
+
+.top { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: end; justify-content: space-between; max-width: 1440px; margin: 0 auto 14px; }
+.top .meta { color: var(--muted); }
+.newgame { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
+.newgame .field { display: flex; flex-direction: column; gap: 2px; }
+.newgame input { width: 8.5em; }
+.pulse { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); animation: pulse 1s ease-in-out infinite alternate; }
+@keyframes pulse { from { opacity: 0.25; } to { opacity: 1; } }
+
+.desk { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 460px); gap: 16px; max-width: 1440px; margin: 0 auto; }
+@media (max-width: 980px) { .desk { grid-template-columns: minmax(0, 1fr); } }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; min-width: 0; }
+.side { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+
+.boardwrap { display: flex; flex-direction: column; gap: 10px; }
+.board-svg { width: 100%; height: auto; display: block; background: var(--board-bg); border-radius: 8px; user-select: none; }
+.board-svg .hex { cursor: default; }
+.board-svg .hex.target { cursor: pointer; }
+.tiles { display: flex; flex-wrap: wrap; gap: 6px; }
+.tile { border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; font-size: 0.82rem; }
+.tile.now { border-color: var(--accent); background: var(--accent-soft); }
+.tile.past { opacity: 0.55; }
+.tile.gone { opacity: 0.4; text-decoration: line-through; }
+.legend { color: var(--muted); font-size: 0.82rem; }
+
+.chip { display: inline-flex; align-items: center; gap: 6px; border-radius: 999px; padding: 2px 10px; font-size: 0.78rem; font-family: var(--f-display); font-weight: 600; letter-spacing: 0.04em; border: 1px solid var(--line); background: var(--panel); }
+button.chip { padding: 2px 10px; }
+.swatch { width: 10px; height: 10px; border-radius: 3px; display: inline-block; border: 1px solid var(--hex-edge); flex: none; }
+
+.decision h2 { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.decision .meta { color: var(--muted); font-size: 0.88rem; margin-top: 2px; }
+.finder[hidden] { display: none; }
+.finder { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
+.finder input { flex: 1 1 180px; }
+.moves { margin-top: 10px; max-height: 62vh; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
+.group h3 { font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); font-weight: 600; display: flex; justify-content: space-between; padding: 0 2px 3px; border-bottom: 1px solid var(--line); }
+.move { display: flex; width: 100%; justify-content: space-between; gap: 10px; text-align: left; border: none; border-radius: 6px; padding: 6px 8px; background: none; }
+.move:hover:not(:disabled), .move:focus-visible { background: var(--accent-soft); }
+.move .hx { font-family: var(--f-data); font-size: 0.75rem; color: var(--muted); white-space: nowrap; }
+.empty { color: var(--muted); }
+.banner { border-radius: 8px; padding: 10px 12px; margin-top: 10px; background: var(--accent-soft); }
+.banner.err { background: var(--mark-soft); color: var(--ink); }
+
+.log ol { list-style: none; margin: 8px 0 0; padding: 0; max-height: 40vh; overflow-y: auto; font-size: 0.86rem; }
+.log li { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; gap: 8px; align-items: baseline; padding: 4px 4px; border-bottom: 1px solid var(--line); }
+.log li.fresh { background: var(--accent-soft); }
+.log li.forced { color: var(--muted); }
+.log li .who { font-family: var(--f-display); font-weight: 600; white-space: nowrap; }
+.log li .t { font-family: var(--f-data); font-size: 0.75rem; color: var(--muted); white-space: nowrap; }
+.log .controls { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+.seats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; max-width: 1440px; margin: 16px auto 0; }
+@media (max-width: 1100px) { .seats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 560px) { .seats { grid-template-columns: minmax(0, 1fr); } }
+.seat.mover { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.seat.you header h3::after { content: "you"; margin-left: 8px; font-size: 0.7rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--mark); }
+.seat header { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.seat .vp { font-family: var(--f-data); font-size: 1.3rem; font-weight: 600; }
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; font-size: 0.85rem; margin-top: 8px; }
+.kv dt { color: var(--muted); }
+.kv dd { margin: 0; font-family: var(--f-data); font-variant-numeric: tabular-nums; min-width: 0; overflow-wrap: anywhere; }
+.cults { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 8px; }
+.cult { font-size: 0.72rem; color: var(--muted); }
+.cult .track { height: 30px; background: var(--bg); border-radius: 4px; position: relative; overflow: hidden; margin-top: 2px; }
+.cult .fill { position: absolute; left: 0; right: 0; bottom: 0; }
+.cult b { font-family: var(--f-data); color: var(--ink); }
+
+dialog { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--ink); padding: 20px 22px; width: min(440px, calc(100vw - 32px)); }
+dialog::backdrop { background: rgba(10, 14, 18, 0.55); }
+.ranks { list-style: none; padding: 0; margin: 14px 0; display: flex; flex-direction: column; gap: 6px; }
+.ranks li { display: grid; grid-template-columns: 2em auto 1fr auto; gap: 8px; align-items: center; padding: 6px 8px; border-radius: 6px; }
+.ranks li.you { background: var(--accent-soft); font-weight: 600; }
+.ranks .place { font-family: var(--f-display); font-weight: 700; color: var(--muted); }
+.row { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+</style>
+</head>
+<body>
+<header class="top">
+  <div>
+    <div class="label">Terra Mystica against the bot</div>
+    <h1 id="title">Start a game</h1>
+    <div class="meta" id="meta">Pick a seed and a faction, then press New game.</div>
+  </div>
+  <form class="newgame" id="newForm">
+    <div class="field">
+      <label class="label" for="seed">Seed</label>
+      <input type="text" id="seed" inputmode="numeric" autocomplete="off">
+    </div>
+    <button type="button" id="rollBtn" title="Draw another setup">Reroll</button>
+    <div class="field">
+      <label class="label" for="seat">You play</label>
+      <select id="seat"></select>
+    </div>
+    <button type="submit" class="primary" id="newBtn">New game</button>
+    <button type="button" id="undoBtn" title="Back to your previous decision">Undo</button>
+  </form>
+</header>
+
+<main class="desk">
+  <section class="panel boardwrap" aria-label="Board">
+    <svg class="board-svg" id="board" role="img" aria-label="Board"></svg>
+    <div class="legend">Click a hex to list only the moves that touch it. Hover a move to see where it lands. Teal rings mark the bots' moves since your last turn.</div>
+    <div>
+      <div class="label">Round scoring</div>
+      <div class="tiles" id="scoreTiles"></div>
+    </div>
+    <div>
+      <div class="label">Bonus tiles in the pool (coins on them)</div>
+      <div class="tiles" id="bonusTiles"></div>
+    </div>
+    <div>
+      <div class="label">Favor tiles left</div>
+      <div class="tiles" id="favorTiles"></div>
+    </div>
+    <div>
+      <div class="label">Town tiles left</div>
+      <div class="tiles" id="townTiles"></div>
+    </div>
+    <div class="legend" id="actionsTaken"></div>
+  </section>
+
+  <div class="side">
+    <section class="panel decision" aria-label="Your decision">
+      <h2 id="decTitle">No game yet</h2>
+      <div class="meta" id="decMeta"></div>
+      <div id="banner"></div>
+      <div class="finder" id="finder" hidden>
+        <input type="search" id="search" placeholder="Search moves (press /)" aria-label="Search moves">
+        <span id="hexFilter"></span>
+      </div>
+      <div class="moves" id="moves"></div>
+    </section>
+    <section class="panel log" aria-label="Move log">
+      <div class="controls">
+        <h2>Move log</h2>
+        <span class="label" id="botTime"></span>
+      </div>
+      <ol id="log"></ol>
+    </section>
+  </div>
+</main>
+
+<section class="seats" id="seats" aria-label="Seats"></section>
+
+<dialog id="overDialog" aria-labelledby="overTitle">
+  <h2 id="overTitle">Game over</h2>
+  <div id="overSummary"></div>
+  <ol class="ranks" id="overRanks"></ol>
+  <div class="row">
+    <button type="button" id="overClose">Look at the board</button>
+    <button type="button" class="primary" id="overNew">New game</button>
+  </div>
+</dialog>
+
+<script>
+(() => {
+  const TERRAIN = ["yellow", "brown", "black", "blue", "green", "gray", "red"];
+  const GROUPS = [
+    ["build", "Build"], ["upgrade", "Upgrade"], ["transform", "Transform"], ["dig", "Dig"],
+    ["send", "Send priest"], ["action", "Actions"], ["advance", "Advance"], ["bridge", "Bridge"],
+    ["connect", "Connect"], ["convert", "Convert"], ["burn", "Burn power"], ["leech", "Take power"],
+    ["decline", "Decline power"], ["gain_favor", "Favor tile"], ["gain_town", "Town tile"],
+    ["gain_cult", "Cult step"], ["lose_cult", "Cult step back"], ["lose_spade", "Forfeit spades"],
+    ["lose_marker", "Give up"], ["pass", "Pass"], ["done", "End turn"],
+  ];
+  const GROUP_ORDER = Object.fromEntries(GROUPS.map(([v], k) => [v, k]));
+  const GROUP_LABEL = Object.fromEntries(GROUPS);
+  const KIND_TEXT = {
+    action: "turn", setup_dwelling: "starting dwelling", setup_bonus: "starting bonus tile",
+    spade: "spades to use", leech: "power offer", gain_favor: "favor tile", gain_town: "town tile",
+    cult_choice: "cult choice", convert_w_to_p: "worker to priest", bridge: "bridge to place",
+    free_d: "free dwelling", free_tp: "free trading post", free_tf: "free transform",
+  };
+  const PLACES = ["1st", "2nd", "3rd", "4th"];
+  const $ = (id) => document.getElementById(id);
+  const ui = { view: null, boardIndex: {}, hexFilter: null, focus: [], busy: false, shownKey: "", overShownFor: null, pollTimer: null };
+
+  // ---------- server ----------
+  async function api(path, body) {
+    const opts = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+    let r;
+    try { r = await fetch(path, opts); } catch (e) { throw new Error("The server is not answering. Is play_server.py still running?"); }
+    const data = await r.json().catch(() => ({ error: `HTTP ${r.status}` }));
+    if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+    return data;
+  }
+
+  async function refresh() {
+    clearTimeout(ui.pollTimer);
+    try {
+      show(await api("/api/state"));
+    } catch (e) {
+      setBanner(e.message, true);
+    }
+    const thinking = ui.view?.status === "thinking";
+    ui.pollTimer = setTimeout(refresh, thinking ? 300 : 3000);
+  }
+
+  // ---------- new game ----------
+  async function preview(seed) {
+    const q = seed === "" ? "" : `?seed=${encodeURIComponent(seed)}`;
+    try {
+      const p = await api(`/api/preview${q}`);
+      $("seed").value = String(p.seed);
+      const keep = $("seat").value;
+      $("seat").innerHTML = p.seats.map((f, k) => `<option value="${esc(f)}">${esc(f)} (seat ${k + 1})</option>`).join("") +
+        '<option value="watch">nobody, watch the bots</option>';
+      if ([...$("seat").options].some((o) => o.value === keep)) $("seat").value = keep;
+    } catch (e) {
+      setBanner(e.message, true);
+    }
+  }
+
+  $("rollBtn").onclick = () => preview("");
+  $("seed").addEventListener("change", () => preview($("seed").value.trim()));
+  $("newForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    await startGame($("seed").value.trim(), $("seat").value);
+  });
+
+  async function startGame(seed, seat) {
+    ui.hexFilter = null;
+    $("search").value = "";
+    try {
+      show(await api("/api/new", { seed: seed === "" ? null : seed, seat: seat || null }));
+      refresh();
+    } catch (e) { setBanner(e.message, true); }
+  }
+
+  $("undoBtn").onclick = async () => {
+    try { show(await api("/api/undo", {})); refresh(); } catch (e) { setBanner(e.message, true); }
+  };
+
+  async function play(index) {
+    if (ui.busy || ui.view?.status !== "human") return;
+    ui.busy = true;
+    $("moves").querySelectorAll("button").forEach((b) => { b.disabled = true; });
+    try {
+      ui.hexFilter = null;
+      $("search").value = "";
+      show(await api("/api/move", { index, version: ui.view.version }));
+      refresh();
+    } catch (e) {
+      setBanner(e.message, true);
+      refresh();
+    } finally {
+      ui.busy = false;
+    }
+  }
+
+  // ---------- rendering ----------
+  function colorOf(f) {
+    const t = ui.view?.game?.colors?.[f];
+    return TERRAIN.includes(t) ? `var(--t-${t})` : "var(--muted)";
+  }
+  function terrainVar(t) { return TERRAIN.includes(t) ? `var(--t-${t})` : "var(--river)"; }
+  function swatch(f) { return `<span class="swatch" style="background:${colorOf(f)}"></span>`; }
+  function esc(t) { return String(t ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch])); }
+
+  function show(v) {
+    ui.view = v;
+    const key = `${v.version}|${v.status}|${v.error ?? ""}`;
+    if (key === ui.shownKey) return;
+    ui.shownKey = key;
+    if (v.status === "idle") { drawIdle(); return; }
+    ui.boardIndex = Object.fromEntries(v.board.map((h) => [h.key, h]));
+    drawHeader(v);
+    drawBoard();
+    drawTiles(v);
+    drawDecision(v);
+    drawLog(v);
+    drawSeats(v);
+    drawGameOver(v);
+  }
+
+  function drawIdle() {
+    $("title").textContent = "Start a game";
+    $("decTitle").textContent = "No game yet";
+    $("decMeta").textContent = "";
+    $("moves").innerHTML = '<p class="empty">Pick a seed and a faction above, then press New game.</p>';
+    $("finder").hidden = true;
+    $("undoBtn").disabled = true;
+  }
+
+  function seatLabel(v, f) { return f === v.game.human ? `${f} (you)` : f; }
+
+  function drawHeader(v) {
+    const g = v.game;
+    const title = {
+      human: `Your move, round ${v.round}`,
+      thinking: v.to_move ? `${v.to_move} is thinking` : "Bots thinking",
+      over: "Game over",
+      error: "Something broke",
+    }[v.status] ?? v.status;
+    $("title").innerHTML = (v.status === "thinking" ? '<span class="pulse" aria-hidden="true"></span>' : "") + esc(title);
+    $("meta").innerHTML = `Seed <b class="num">${g.seed}</b> · setup from ${esc(g.game_id)} · ` +
+      (g.human ? `you play ${swatch(g.human)} <b>${esc(g.human)}</b>` : "watching four bots") +
+      ` · seat order ${g.seats.map((f) => `${swatch(f)} ${esc(f)}`).join(", ")}`;
+    $("undoBtn").disabled = !v.can_undo;
+    document.title = v.status === "human" ? "Your move: Terra Mystica vs Bot" : "Terra Mystica vs Bot";
+  }
+
+  function hexCorners(cx, cy, r) {
+    const pts = [];
+    for (let k = 0; k < 6; k++) {
+      const a = Math.PI / 180 * (60 * k - 30);
+      pts.push(`${(cx + r * Math.cos(a)).toFixed(1)},${(cy + r * Math.sin(a)).toFixed(1)}`);
+    }
+    return pts.join(" ");
+  }
+
+  function hexCenter(h) {
+    const r = 22, w = Math.sqrt(3) * r;
+    return { x: 18 + w / 2 + (h.col + (h.row % 2 ? 0.5 : 0)) * w, y: 18 + r + h.row * 1.5 * r, r };
+  }
+
+  function buildingShape(b, x, y, fill) {
+    const stroke = 'stroke="var(--panel)" stroke-width="1.6"';
+    if (b === "D") return `<polygon points="${x - 7},${y + 6} ${x - 7},${y - 2} ${x},${y - 9} ${x + 7},${y - 2} ${x + 7},${y + 6}" fill="${fill}" ${stroke}/>`;
+    if (b === "TP") return `<polygon points="${x - 9},${y + 7} ${x - 9},${y - 3} ${x - 3},${y - 9} ${x + 3},${y - 3} ${x + 9},${y - 3} ${x + 9},${y + 7}" fill="${fill}" ${stroke}/>`;
+    if (b === "TE") return `<circle cx="${x}" cy="${y}" r="9" fill="${fill}" ${stroke}/>`;
+    if (b === "SH") return `<rect x="${x - 11}" y="${y - 9}" width="22" height="18" rx="5" fill="${fill}" ${stroke}/>`;
+    if (b === "SA") return `<ellipse cx="${x}" cy="${y}" rx="13" ry="9" fill="${fill}" ${stroke}/>`;
+    return "";
+  }
+
+  function freshEntries(v) {
+    const lastHuman = v.log.reduce((m, e) => (e.bot ? m : Math.max(m, e.i)), -1);
+    return v.log.filter((e) => e.bot && e.i > lastHuman);
+  }
+
+  function drawBoard() {
+    const v = ui.view;
+    if (!v || !v.board) return;
+    const svg = $("board");
+    const changed = v.state.hexes || {};
+    const targets = new Set(v.candidates.flatMap((c) => c.hexes));
+    const recent = new Set(freshEntries(v).flatMap((e) => e.hexes));
+    const focus = new Set(ui.focus);
+    let maxX = 0, maxY = 0, cells = "", builds = "", rings = "";
+    for (const h of v.board) {
+      const c = hexCenter(h);
+      maxX = Math.max(maxX, c.x + c.r); maxY = Math.max(maxY, c.y + c.r);
+      const cur = changed[h.key];
+      const terrain = cur?.terrain ?? h.terrain;
+      const isTarget = targets.has(h.key);
+      cells += `<polygon class="hex${isTarget ? " target" : ""}" data-key="${h.key}" points="${hexCorners(c.x, c.y, c.r)}" fill="${terrainVar(terrain)}" stroke="var(--hex-edge)" stroke-width="1"><title>${h.key} ${terrain}${cur?.owner ? ` · ${cur.owner} ${cur.building}` : ""}</title></polygon>`;
+      if (h.terrain !== "river" && !cur?.building) {
+        cells += `<text x="${c.x}" y="${c.y + 15}" text-anchor="middle" font-size="7" fill="var(--panel)" opacity="0.7" font-family="var(--f-data)" pointer-events="none">${h.key}</text>`;
+      }
+      if (isTarget && !cur?.building) {
+        builds += `<circle cx="${c.x}" cy="${c.y - 2}" r="3" fill="var(--panel)" stroke="var(--ink)" stroke-width="1" pointer-events="none"/>`;
+      }
+      if (cur?.building) builds += `<g pointer-events="none">${buildingShape(cur.building, c.x, c.y, colorOf(cur.owner))}</g>`;
+      const ring = (color, width) => `<polygon points="${hexCorners(c.x, c.y, c.r - 2)}" fill="none" stroke="${color}" stroke-width="${width}" pointer-events="none"/>`;
+      if (ui.hexFilter === h.key) rings += ring("var(--ink)", 4);
+      if (focus.has(h.key)) rings += ring("var(--mark)", 3.5);
+      else if (recent.has(h.key)) rings += ring("var(--accent)", 3);
+    }
+    let bridges = "";
+    for (const [a, b, owner] of v.state.bridges || []) {
+      const ha = ui.boardIndex[a], hb = ui.boardIndex[b];
+      if (!ha || !hb) continue;
+      const p = hexCenter(ha), q = hexCenter(hb);
+      bridges += `<line x1="${p.x}" y1="${p.y}" x2="${q.x}" y2="${q.y}" stroke="${colorOf(owner)}" stroke-width="6" stroke-linecap="round" opacity="0.9" pointer-events="none"/>`;
+    }
+    svg.setAttribute("viewBox", `0 0 ${Math.ceil(maxX + 18)} ${Math.ceil(maxY + 18)}`);
+    svg.innerHTML = cells + bridges + builds + rings;
+  }
+
+  $("board").addEventListener("click", (e) => {
+    const key = e.target.closest?.(".hex.target")?.dataset.key;
+    if (!key) return;
+    ui.hexFilter = ui.hexFilter === key ? null : key;
+    drawBoard();
+    drawMoves();
+  });
+
+  function drawTiles(v) {
+    const g = v.game;
+    $("scoreTiles").innerHTML = g.score_tiles.map((t, k) => {
+      const r = k + 1;
+      const cls = r === v.round ? "now" : r < v.round ? "past" : "";
+      return `<span class="tile ${cls}"><span class="label">R${r}</span> ${esc(g.score_tile_text?.[t] ?? t)}</span>`;
+    }).join("");
+    const coins = v.state.bonus_coins || {};
+    const held = Object.fromEntries(Object.entries(v.state.factions).filter(([, x]) => x.bonus).map(([f, x]) => [x.bonus, f]));
+    $("bonusTiles").innerHTML = g.bonus_tiles.map((b) => {
+      const owner = held[b];
+      const tail = owner ? ` · ${swatch(owner)} ${esc(owner)}` : b in coins ? ` <span class="num">· ${coins[b]}c</span>` : "";
+      return `<span class="tile${owner ? " past" : ""}"><b>${b}</b> ${esc(g.bonus_tile_text?.[b] ?? "")}${tail}</span>`;
+    }).join("");
+    const pool = (left, texts) => Object.entries(left).map(([t, n]) =>
+      `<span class="tile${n ? "" : " gone"}" title="${esc(texts?.[t] ?? "")}"><b>${t}</b> ${esc(texts?.[t] ?? "")}${n > 1 ? ` <span class="num">x${n}</span>` : ""}</span>`).join("") || '<span class="empty">none</span>';
+    $("favorTiles").innerHTML = pool(v.state.favors_left || {}, g.favor_tile_text);
+    $("townTiles").innerHTML = pool(v.state.towns_left || {}, g.town_tile_text);
+    const taken = v.state.actions_taken || [];
+    $("actionsTaken").textContent = taken.length ? `Actions used this round: ${taken.join(", ")}` : "No actions used yet this round.";
+  }
+
+  function setBanner(msg, err) {
+    $("banner").innerHTML = msg ? `<div class="banner${err ? " err" : ""}" role="status">${esc(msg)}</div>` : "";
+  }
+
+  function drawDecision(v) {
+    const kind = KIND_TEXT[v.kind] ?? String(v.kind ?? "").replace(/_/g, " ");
+    $("finder").hidden = v.status !== "human";
+    if (v.status === "human") {
+      $("decTitle").innerHTML = `<span class="chip">${swatch(v.to_move)}${esc(v.to_move)}</span> Round ${v.round} ${esc(kind)}`;
+      $("decMeta").textContent = `${v.candidates.length} legal moves · phase ${v.phase}`;
+      setBanner("");
+    } else if (v.status === "thinking") {
+      $("decTitle").innerHTML = v.to_move ? `<span class="chip">${swatch(v.to_move)}${esc(v.to_move)}</span> Round ${v.round} ${esc(kind)}` : "Bots thinking";
+      $("decMeta").textContent = "";
+      setBanner(v.game.human ? "Bots are thinking. Your moves appear here when it is your turn." : "Watching the bots play.");
+    } else if (v.status === "over") {
+      $("decTitle").textContent = "Game over";
+      $("decMeta").textContent = "";
+      setBanner("Final scores are on the seat cards. Press New game to play again.");
+    } else if (v.status === "error") {
+      $("decTitle").textContent = "The game stopped";
+      $("decMeta").textContent = "";
+      setBanner(`${v.error}. Undo goes back to your previous decision; New game starts over.`, true);
+    }
+    drawMoves();
+  }
+
+  function visibleCandidates() {
+    const v = ui.view;
+    const q = $("search").value.trim().toLowerCase();
+    return v.candidates.filter((c) =>
+      (!ui.hexFilter || c.hexes.includes(ui.hexFilter)) &&
+      (!q || c.text.toLowerCase().includes(q) || c.move.toLowerCase().includes(q)));
+  }
+
+  function drawMoves() {
+    const v = ui.view;
+    const box = $("moves");
+    if (!v || v.status !== "human") {
+      box.innerHTML = "";
+      $("hexFilter").innerHTML = "";
+      return;
+    }
+    $("hexFilter").innerHTML = ui.hexFilter
+      ? `<button type="button" class="chip" id="clearHex" title="Show moves on every hex">hex ${esc(ui.hexFilter)} ✕</button>` : "";
+    if ($("clearHex")) $("clearHex").onclick = () => { ui.hexFilter = null; drawBoard(); drawMoves(); };
+    const shown = visibleCandidates();
+    if (!shown.length) {
+      box.innerHTML = '<p class="empty">No move matches. Clear the search or the hex filter.</p>';
+      return;
+    }
+    const groups = new Map();
+    for (const c of shown) {
+      if (!groups.has(c.verb)) groups.set(c.verb, []);
+      groups.get(c.verb).push(c);
+    }
+    const order = [...groups.keys()].sort((a, b) => (GROUP_ORDER[a] ?? 99) - (GROUP_ORDER[b] ?? 99) || a.localeCompare(b));
+    box.innerHTML = order.map((verb) => {
+      const items = groups.get(verb);
+      return `<div class="group"><h3><span>${esc(GROUP_LABEL[verb] ?? verb.replace(/_/g, " "))}</span><span class="num">${items.length}</span></h3>` +
+        items.map((c) => `<button type="button" class="move" data-index="${c.index}" title="${esc(c.move)}"><span>${esc(c.text)}</span><span class="hx">${c.hexes.join(" ")}</span></button>`).join("") +
+        "</div>";
+    }).join("");
+  }
+
+  const moveBox = $("moves");
+  moveBox.addEventListener("click", (e) => {
+    const b = e.target.closest("button.move");
+    if (b) play(Number(b.dataset.index));
+  });
+  const focusOn = (hexes) => { ui.focus = hexes; drawBoard(); };
+  moveBox.addEventListener("mouseover", (e) => {
+    const b = e.target.closest("button.move");
+    if (!b) return;
+    const c = ui.view.candidates[Number(b.dataset.index)];
+    focusOn(c?.hexes ?? []);
+  });
+  moveBox.addEventListener("focusin", (e) => {
+    const b = e.target.closest("button.move");
+    if (b) focusOn(ui.view.candidates[Number(b.dataset.index)]?.hexes ?? []);
+  });
+  moveBox.addEventListener("mouseleave", () => focusOn([]));
+  $("search").addEventListener("input", () => drawMoves());
+  $("search").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      const shown = visibleCandidates();
+      if (shown.length === 1) play(shown[0].index);
+    }
+    if (e.key === "Escape") { $("search").value = ""; ui.hexFilter = null; drawBoard(); drawMoves(); }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "/" && !e.target.closest("input, select, textarea")) {
+      e.preventDefault();
+      if (!$("finder").hidden) $("search").focus();
+    }
+  });
+
+  function drawLog(v) {
+    const fresh = new Set(freshEntries(v).map((e) => e.i));
+    $("log").innerHTML = [...v.log].reverse().map((e) => {
+      const cls = [fresh.has(e.i) ? "fresh" : "", e.forced ? "forced" : ""].join(" ");
+      const vp = e.vp_gain ? ` <span class="num">+${e.vp_gain} VP</span>` : "";
+      const t = e.think_s != null ? `${e.think_s.toFixed(2)}s` : e.forced ? "forced" : e.bot ? "" : "you";
+      return `<li class="${cls}" data-i="${e.i}"><span class="label">R${e.round}</span><span class="who">${swatch(e.faction)} ${esc(seatLabel(v, e.faction))}</span><span>${esc(e.text)}${vp}</span><span class="t">${t}</span></li>`;
+    }).join("") || '<li class="empty">No moves yet.</li>';
+    const bt = v.bot_time;
+    $("botTime").textContent = bt.n ? `bot think mean ${bt.mean_s.toFixed(2)}s, max ${bt.max_s.toFixed(2)}s over ${bt.n}` : "";
+  }
+
+  $("log").addEventListener("mouseover", (e) => {
+    const li = e.target.closest("li[data-i]");
+    if (!li) return;
+    const entry = ui.view.log.find((x) => x.i === Number(li.dataset.i));
+    focusOn(entry?.hexes ?? []);
+  });
+  $("log").addEventListener("mouseleave", () => focusOn([]));
+
+  function drawSeats(v) {
+    $("seats").innerHTML = v.game.seats.map((f) => {
+      const x = v.state.factions[f] || {};
+      const inc = x.income ? `${x.income.C}c ${x.income.W}w ${x.income.P}p ${x.income.PW}pw` : "";
+      const cults = ["FIRE", "WATER", "EARTH", "AIR"].map((c, k) => {
+        const n = x.cults?.[c] ?? 0;
+        const col = ["var(--t-red)", "var(--t-blue)", "var(--t-brown)", "var(--t-gray)"][k];
+        return `<div class="cult">${c[0]}${c.slice(1).toLowerCase()} <b>${n}</b><div class="track"><div class="fill" style="height:${n * 10}%;background:${col}"></div></div></div>`;
+      }).join("");
+      const cls = ["panel", "seat", f === v.to_move && v.status !== "over" ? "mover" : "", f === v.game.human ? "you" : ""].join(" ");
+      const bonusText = x.bonus ? v.game.bonus_tile_text?.[x.bonus] ?? "" : "";
+      return `<article class="${cls}">
+        <header><h3>${swatch(f)} ${esc(f)}${x.passed ? ' <span class="label">passed</span>' : ""}</h3><span class="vp">${x.vp ?? ""}</span></header>
+        <dl class="kv">
+          <dt>Resources</dt><dd>${x.c ?? 0}c ${x.w ?? 0}w ${x.p ?? 0}p</dd>
+          <dt>Power</dt><dd>${(x.pw || []).join(" / ")}</dd>
+          <dt>Income</dt><dd>${inc}</dd>
+          <dt>Ship / dig</dt><dd>${x.shipping ?? 0} / ${x.dig ?? 0}</dd>
+          <dt>Bonus</dt><dd title="${esc(bonusText)}">${x.bonus ?? "none"}</dd>
+          <dt>Favors</dt><dd>${(x.favors || []).map((t) => `<span title="${esc(v.game.favor_tile_text?.[t] ?? "")}">${t}</span>`).join(" ") || "none"}</dd>
+          <dt>Towns</dt><dd>${(x.towns || []).join(" ") || "none"}</dd>
+          <dt>Keys</dt><dd>${x.keys ?? 0}</dd>
+        </dl>
+        <div class="cults">${cults}</div>
+      </article>`;
+    }).join("");
+  }
+
+  function drawGameOver(v) {
+    if (v.status !== "over" || !v.final_vp) return;
+    const id = `${v.game.seed}|${v.version}`;
+    if (ui.overShownFor === id) return;
+    ui.overShownFor = id;
+    const ranked = Object.entries(v.final_vp).sort((a, b) => b[1] - a[1]);
+    const placeOf = (vp) => ranked.findIndex(([, x]) => x === vp);
+    const you = v.game.human;
+    if (you) {
+      const place = placeOf(v.final_vp[you]);
+      const best = ranked[0][1];
+      $("overSummary").innerHTML = place === 0
+        ? `You won with <b class="num">${v.final_vp[you]}</b> VP.`
+        : `You finished ${PLACES[place]} with <b class="num">${v.final_vp[you]}</b> VP, <b class="num">${best - v.final_vp[you]}</b> behind ${esc(ranked[0][0])}.`;
+    } else {
+      $("overSummary").textContent = `${ranked[0][0]} won.`;
+    }
+    $("overRanks").innerHTML = ranked.map(([f, vp]) =>
+      `<li class="${f === you ? "you" : ""}"><span class="place">${PLACES[placeOf(vp)]}</span>${swatch(f)}<span>${esc(seatLabel(v, f))}</span><span class="num">${vp} VP</span></li>`).join("");
+    const dlg = $("overDialog");
+    if (!dlg.open) dlg.showModal();
+  }
+
+  $("overClose").onclick = () => $("overDialog").close();
+  $("overNew").onclick = async () => {
+    $("overDialog").close();
+    await preview("");
+    await startGame($("seed").value.trim(), $("seat").value);
+  };
+
+  (async () => {
+    await preview("");
+    await refresh();
+    const v = ui.view;
+    if (v?.game) {
+      $("seed").value = String(v.game.seed);
+      await preview(String(v.game.seed));
+      $("seat").value = v.game.human ?? "watch";
+    }
+  })();
+})();
+</script>
+</body>
+</html>
