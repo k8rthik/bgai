@@ -76,12 +76,6 @@ from typing import Any
 import polars as pl
 
 from bgai.data.ledger_parser import Kind, ParsedCommand
-
-# Phase 5 imitation capture (plan 2026-08-04-imitation-phase5, Task 2):
-# called with the PRE-apply state, acting faction, and command for every
-# Kind.DECISION command replayed. Purely observational -- replay behavior
-# is bit-identical with or without a hook installed.
-DecisionHook = Callable[["GameState", str, ParsedCommand], None]
 from bgai.engine.tm.apply import apply
 from bgai.engine.tm.round_flow import (
     advance_turn,
@@ -94,6 +88,15 @@ from bgai.engine.tm.round_flow import (
 )
 from bgai.engine.tm.setup import load_setup
 from bgai.engine.tm.state import GameState, Phase, active_faction, cult_string, with_faction
+
+# Phase 5 imitation capture (plan 2026-08-04-imitation-phase5, Task 2):
+# called with the PRE-apply state, acting faction, and command for every
+# Kind.DECISION command replayed. Purely observational -- replay behavior
+# is bit-identical with or without a hook installed.
+DecisionHook = Callable[[GameState, str, ParsedCommand], None]
+# (pre, faction, cmd, post, oracle_cult) after every ``apply()`` the replay
+# makes; observational in the same way.
+ApplyHook = Callable[[GameState, str, ParsedCommand, GameState, "str | None"], None]
 
 _MAIN_TRACK_VERBS = frozenset(
     {"build", "upgrade", "action", "advance", "pass", "send", "dig", "transform", "bridge", "connect"}
@@ -304,6 +307,7 @@ def _apply_row_commands(
     *,
     oracle_cult: str | None = None,
     on_decision: DecisionHook | None = None,
+    on_apply: ApplyHook | None = None,
 ) -> GameState:
     """Apply every command of one ledger row via ``apply()``, calling
     ``advance_turn`` once per genuinely independent full action within the
@@ -338,6 +342,12 @@ def _apply_row_commands(
     ``_cult_gain_order`` docstrings have the full citation trail). Task 14,
     user adjudication 2026-08-04.
     """
+    def apply_one(state: GameState, cmd: ParsedCommand) -> GameState:
+        post = apply(state, faction, cmd, oracle_cult=oracle_cult)
+        if on_apply is not None:
+            on_apply(state, faction, cmd, post, oracle_cult)
+        return post
+
     prev_verb: str | None = None
     open_action = False
     any_main_track = False
@@ -345,13 +355,13 @@ def _apply_row_commands(
         if on_decision is not None and cmd.kind is Kind.DECISION:
             on_decision(state, faction, cmd)
         if cmd.verb not in _MAIN_TRACK_VERBS:
-            state = apply(state, faction, cmd, oracle_cult=oracle_cult)
+            state = apply_one(state, cmd)
             continue
         any_main_track = True
         if open_action and is_turn_boundary(cmd, state, faction, prev_verb):
             state = advance_turn(state)
             open_action = False
-        state = apply(state, faction, cmd, oracle_cult=oracle_cult)
+        state = apply_one(state, cmd)
         prev_verb = cmd.verb
         if open_action or not never_starts_action(cmd.verb):
             open_action = True
@@ -597,6 +607,7 @@ def replay_game(
     *,
     stop_after: int = 5,
     on_decision: DecisionHook | None = None,
+    on_apply: ApplyHook | None = None,
 ) -> ReplayResult:
     """Replay one game's ledger through ``apply()``, cross-checking every
     row against the ``deltas.parquet`` oracle (module docstring).
@@ -690,7 +701,8 @@ def replay_game(
                 )
                 apply_cmds = _dedupe_income_commands(cmds)
                 state = _apply_row_commands(
-                    state, apply_faction, apply_cmds, oracle_cult=oracle_cult, on_decision=on_decision
+                    state, apply_faction, apply_cmds, oracle_cult=oracle_cult,
+                    on_decision=on_decision, on_apply=on_apply,
                 )
                 state, other_income_done, cult_income_done = _advance_after_row(
                     state, apply_faction, cmds, other_income_done, cult_income_done

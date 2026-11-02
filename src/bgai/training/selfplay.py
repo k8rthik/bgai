@@ -46,7 +46,7 @@ from bgai.engine.tm.apply import EngineError
 from bgai.engine.tm.setup import GameSetup
 from bgai.training.encode_move import encode_move
 from bgai.training.encode_state import encode_state
-from bgai.training.model import PolicyValueNet
+from bgai.training.model import AUX_FINAL_DIM, PolicyValueNet, final_economy_target
 from bgai.training.rank_loss import pairwise_rank_loss
 from bgai.training.vocab import FACTION_INDEX
 
@@ -229,9 +229,7 @@ def _play_game_inner(
             faction_id=r.faction_id,
             seat=r.seat,
             final_shares=np.roll(shares, -r.seat),  # mover-relative, like the net
-            aux_target=np.concatenate(
-                [np.roll(vps, -r.seat) / 150.0, np.roll(towns, -r.seat) / 3.0]
-            ),
+            aux_target=final_economy_target(np.roll(vps, -r.seat), np.roll(towns, -r.seat)),
         )
         for r in records
     ]
@@ -288,7 +286,9 @@ def regularized_loss(
         value_probs.gather(-1, winner.unsqueeze(-1)).clamp_min(1e-8).log().squeeze(-1)
     ).mean()
     aux_loss = (
-        F.mse_loss(aux, batch["aux_target"])
+        # self-play targets cover only the final-economy block; an
+        # imitation base's rest-of-game outputs (aux_vp_to_come) stay untrained
+        F.mse_loss(aux[..., :AUX_FINAL_DIM], batch["aux_target"])
         if aux is not None and "aux_target" in batch
         else torch.zeros((), device=value.device)
     )

@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 import polars as pl
@@ -29,6 +30,7 @@ from bgai.training.encode_move import encode_move
 from bgai.training.encode_state import encode_state
 from bgai.training.provenance import GameProvenance
 from bgai.training.vocab import FACTION_INDEX
+from bgai.training.vp_to_come import VpLedger, VpSnapshot
 
 
 @dataclass(frozen=True)
@@ -44,6 +46,8 @@ class DecisionRecord:
     weight: float  # table-quality sample weight
     mover_faction_id: int
     mover_mu: float  # the moving player's TrueSkill mu, NaN when unrated
+    vp_to_come: np.ndarray  # (4, 3) int16, mover-relative seats x vp_to_come.SOURCES
+    final_towns: np.ndarray  # (4,) int8, mover-relative town count at game end
 
 
 def _final_vps_by_faction(game_id: str, meta_df: pl.DataFrame) -> dict[str, int]:
@@ -61,7 +65,8 @@ def extract_game(
 ) -> tuple[list[DecisionRecord], int]:
     """Returns (records, n_unmatched). Raises if the replay itself fails
     (clean games are expected to replay -- a failure here is a bug, not
-    data noise).
+    data noise), or if the rest-of-game VP targets break their invariant
+    (``vp_to_come``).
 
     ``provenance`` is supplied by the caller rather than parsed out of
     ``game_id``: population ids carry no season or division, and inferring
@@ -71,7 +76,9 @@ def extract_game(
         meta_df = pl.read_parquet("data/datasets/games_meta.parquet")
     vps = _final_vps_by_faction(game_id, meta_df)
 
-    records: list[DecisionRecord] = []
+    # a record's rest-of-game targets exist only once the replay has finished
+    pending: list[tuple[dict[str, Any], VpSnapshot, tuple[str, ...]]] = []
+    ledger = VpLedger()
     unmatched = 0
 
     def hook(state: GameState, faction: str, cmd: ParsedCommand) -> None:
@@ -88,23 +95,35 @@ def extract_game(
         pivot = seats.index(faction)
         order = seats[pivot:] + seats[:pivot]
         enc = encode_state(state, faction)
-        records.append(
-            DecisionRecord(
-                hex_planes=enc.hex_planes,
-                globals=enc.globals,
-                candidates=cand_arr,
-                chosen=chosen,
-                final_vps=np.array([vps[f] for f in order], dtype=np.int16),
-                season=provenance.season,
-                division=provenance.division,
-                period=provenance.period,
-                weight=provenance.weight,
-                mover_faction_id=FACTION_INDEX[faction],
-                mover_mu=provenance.seat_mu.get(faction, math.nan),
-            )
+        fields = dict(
+            hex_planes=enc.hex_planes,
+            globals=enc.globals,
+            candidates=cand_arr,
+            chosen=chosen,
+            final_vps=np.array([vps[f] for f in order], dtype=np.int16),
+            season=provenance.season,
+            division=provenance.division,
+            period=provenance.period,
+            weight=provenance.weight,
+            mover_faction_id=FACTION_INDEX[faction],
+            mover_mu=provenance.seat_mu.get(faction, math.nan),
         )
+        pending.append((fields, ledger.snapshot(state), order))
 
-    result = replay_game(game_id, moves_df, deltas_df, on_decision=hook)
+    result = replay_game(
+        game_id, moves_df, deltas_df, on_decision=hook, on_apply=ledger.on_apply
+    )
     if result.error is not None:
         raise RuntimeError(f"{game_id} failed to replay during extraction: {result.error}")
+    try:
+        records = [
+            DecisionRecord(
+                **fields,
+                vp_to_come=ledger.targets(snap, order, vps),
+                final_towns=np.array([ledger.towns[f] for f in order], dtype=np.int8),
+            )
+            for fields, snap, order in pending
+        ]
+    except ValueError as exc:
+        raise RuntimeError(f"{game_id}: rest-of-game VP invariant broken: {exc}") from exc
     return records, unmatched
