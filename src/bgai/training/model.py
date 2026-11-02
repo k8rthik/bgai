@@ -9,12 +9,17 @@ offered -- legality is structural, never learned.
 
 The value head predicts each of the 4 mover-relative seats' share of the
 table's final VP (master plan: 4-player value vector, not a scalar).
+
+The optional aux head (``ModelConfig.aux_head``) trains the torso on
+economy scale; its output layout is ``AUX_FINAL_DIM`` final-economy
+outputs, then (``aux_vp_to_come``) the rest-of-game VP-by-source block.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
+import numpy as np
 import torch
 from torch import nn
 
@@ -28,6 +33,18 @@ from bgai.training.vocab import FACTION_NAMES, HEXES
 # "tile" id.
 _FIELD_SIZES = (32, 128, 128, 8, 64, 8, 16, 8, 8, 8, 32, 32)
 assert len(_FIELD_SIZES) == MOVE_FIELDS
+
+AUX_FINAL_DIM = 8
+"""Aux outputs every aux head has: 4 seats x final VP / 150, then 4 seats x
+final town count / 3 (mover-relative). ``MCTSAgent.vp_weight`` reads [:4]."""
+AUX_DIM_WITH_TO_COME = AUX_FINAL_DIM + 4 * 3
+"""``aux_vp_to_come`` adds 3 blocks of 4 seats: score-tile, town, total VP to come."""
+
+
+def final_economy_target(vps: np.ndarray, towns: np.ndarray) -> np.ndarray:
+    """The first ``AUX_FINAL_DIM`` aux targets from mover-relative final VP
+    and town counts."""
+    return np.concatenate([vps / 150.0, towns / 3.0]).astype(np.float32)
 
 
 @dataclass(frozen=True)
@@ -47,6 +64,14 @@ class ModelConfig:
     C11's diagnosis (cult-hoarding, town deficit, no surplus economy)
     is that blindness. Only training reads this head; ``forward`` and
     every search/checkpoint consumer are untouched."""
+    aux_vp_to_come: bool = False
+    """Widen the aux head from ``AUX_FINAL_DIM`` to ``AUX_DIM_WITH_TO_COME``
+    outputs: after the 8 final-economy outputs, per seat the rest-of-game
+    VP from round scoring tiles, from town tiles, and in total
+    (``vp_to_come.SOURCES`` / ``VP_TO_COME_SCALE``). Only imitation data
+    carries those targets (the corpus replay attributes VP by source;
+    self-play games do not), so self-play trains the first 8 outputs and
+    imitation trains all 20. Needs ``aux_head``."""
     torso: str = "mlp"
     """State torso (``torsos.TORSOS``). ``mlp`` is the original; the others
     are the 2026-10 architecture sweep's candidates."""
@@ -112,10 +137,12 @@ class PolicyValueNet(nn.Module):
         self.value_head = nn.Sequential(
             nn.Linear(c.embed, c.move_hidden), nn.SiLU(), nn.Linear(c.move_hidden, 4)
         )
+        if c.aux_vp_to_come and not c.aux_head:
+            raise ValueError("aux_vp_to_come needs aux_head")
         if c.aux_head:
-            # per-seat [abs VP/150, towns/3], mover-relative: 4 seats x 2
+            aux_dim = AUX_DIM_WITH_TO_COME if c.aux_vp_to_come else AUX_FINAL_DIM
             self.aux_head = nn.Sequential(
-                nn.Linear(c.embed, c.move_hidden), nn.SiLU(), nn.Linear(c.move_hidden, 8)
+                nn.Linear(c.embed, c.move_hidden), nn.SiLU(), nn.Linear(c.move_hidden, aux_dim)
             )
         self.logit_scale = nn.Parameter(torch.tensor(1.0 / (c.embed**0.5)))
 

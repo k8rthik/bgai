@@ -10,7 +10,8 @@ node without code changes.
 
 Loss = division-weighted cross-entropy over the legal candidates (the
 policy) + MSE on the 4-seat final-VP-share vector (the value), the
-latter scaled by ``value_weight``.
+latter scaled by ``value_weight``, + (``aux_weight`` > 0) MSE on the aux
+head's final-economy and rest-of-game VP-by-source targets.
 """
 
 from __future__ import annotations
@@ -96,6 +97,13 @@ class TrainConfig:
     two diverge (share-MSE 0.00065 with 30% of pairs ordered backwards).
     Reported val loss deliberately excludes this term so it stays
     comparable across runs with different rank weights."""
+    aux_weight: float = 0.0
+    """Weight on the aux-head MSE. Above 0 the net gets an aux head with
+    ``aux_vp_to_come`` (``ModelConfig``): final VP and towns per seat, plus
+    rest-of-game VP from scoring tiles, town tiles and in total. The value
+    target (final share) says who wins but not how much of the remaining VP
+    comes from the round tiles or towns, nor when -- the bot's two largest
+    measured VP deficits. 0 builds today's net and loss exactly."""
 
 
 def pick_device(requested: str = "auto") -> torch.device:
@@ -117,8 +125,10 @@ def _losses(
     batch: dict[str, torch.Tensor],
     value_weight: float,
     rank_weight: float = 0.0,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Returns ``(total, policy, value, logits)``.
+    aux_weight: float = 0.0,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Returns ``(total, policy, value, logits, aux)``; ``aux`` is 0 for a
+    net without an aux head.
 
     The value term is reported separately because the population corpus was
     gathered specifically to fix the value head's coverage (C5) -- a
@@ -130,13 +140,17 @@ def _losses(
     with 30% of seat pairs ordered backwards. Default 0.0 keeps existing
     runs bit-identical.
     """
-    logits, value = net(
-        batch["hex_planes"],
-        batch["globals"],
-        batch["faction"],
-        batch["candidates"],
-        batch["cand_mask"],
+    inputs = (
+        batch["hex_planes"], batch["globals"], batch["faction"],
+        batch["candidates"], batch["cand_mask"],
     )
+    if net.cfg.aux_head:
+        logits, value, aux = net.forward_with_aux(*inputs)
+        # an 8-wide (self-play) head matches the targets' leading block
+        aux_loss = torch.nn.functional.mse_loss(aux, batch["aux"][..., : aux.shape[-1]])
+    else:
+        logits, value = net(*inputs)
+        aux_loss = torch.zeros((), device=value.device)
     per_sample = torch.nn.functional.cross_entropy(logits, batch["chosen"], reduction="none")
     weights = batch["weight"]
     policy_loss = (per_sample * weights).sum() / weights.sum().clamp(min=1e-6)
@@ -144,7 +158,9 @@ def _losses(
     total = policy_loss + value_weight * value_loss
     if rank_weight:
         total = total + rank_weight * pairwise_rank_loss(value, batch["value"])
-    return total, policy_loss, value_loss, logits
+    if aux_weight:
+        total = total + aux_weight * aux_loss
+    return total, policy_loss, value_loss, logits, aux_loss
 
 
 def _topk_correct(logits: torch.Tensor, chosen: torch.Tensor, k: int) -> int:
@@ -154,20 +170,24 @@ def _topk_correct(logits: torch.Tensor, chosen: torch.Tensor, k: int) -> int:
 
 @torch.no_grad()
 def evaluate(
-    net: PolicyValueNet, loader: DataLoader, device: torch.device, value_weight: float
+    net: PolicyValueNet, loader: DataLoader, device: torch.device, value_weight: float,
+    aux_weight: float = 0.0,
 ) -> dict[str, float]:
     net.eval()
     n = top1 = top3 = 0
-    loss_sum = policy_sum = value_sum = 0.0
+    loss_sum = policy_sum = value_sum = aux_sum = 0.0
     winner = pairs_ok = pairs_tot = 0
     for batch in loader:
         batch = _to_device(batch, device)
-        loss, policy_loss, value_loss, logits = _losses(net, batch, value_weight)
+        loss, policy_loss, value_loss, logits, aux_loss = _losses(
+            net, batch, value_weight, aux_weight=aux_weight
+        )
         bs = batch["chosen"].shape[0]
         n += bs
         loss_sum += loss.item() * bs
         policy_sum += policy_loss.item() * bs
         value_sum += value_loss.item() * bs
+        aux_sum += aux_loss.item() * bs
         top1 += _topk_correct(logits, batch["chosen"], 1)
         top3 += _topk_correct(logits, batch["chosen"], 3)
         # ordering is what MCTS consumes; MSE alone cannot see it, and
@@ -186,11 +206,13 @@ def evaluate(
         return {
             "loss": nan, "policy": nan, "value": nan, "top1": nan, "top3": nan,
             "winner_top1": nan, "pairwise": nan, "n": 0,
+            **({"aux": nan} if net.cfg.aux_head else {}),
         }
     return {
         "loss": loss_sum / n,
         "policy": policy_sum / n,
         "value": value_sum / n,
+        **({"aux": aux_sum / n} if net.cfg.aux_head else {}),
         "top1": top1 / n,
         "top3": top3 / n,
         "winner_top1": winner / n,
@@ -267,7 +289,10 @@ def train(cfg: TrainConfig) -> dict[str, float]:
     model_cfg = (
         model_config_from_checkpoint(resumed)
         if resumed is not None
-        else ModelConfig(**(cfg.arch or {}), value_simplex=cfg.value_simplex)
+        else ModelConfig(
+            **(cfg.arch or {}), value_simplex=cfg.value_simplex,
+            aux_head=cfg.aux_weight > 0, aux_vp_to_come=cfg.aux_weight > 0,
+        )
     )
     net = PolicyValueNet(model_cfg).to(device)
     opt = torch.optim.AdamW(net.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
@@ -289,6 +314,9 @@ def train(cfg: TrainConfig) -> dict[str, float]:
     last: dict[str, float] = {}
     best_score = float("inf")
     stale = 0
+
+    def validate() -> dict[str, float]:
+        return evaluate(net, val_loader, device, cfg.value_weight, cfg.aux_weight)
 
     def selection_score(val: dict[str, float]) -> float:
         """Lower is better. With rank_weight on, val loss rises by design
@@ -333,8 +361,8 @@ def train(cfg: TrainConfig) -> dict[str, float]:
         t0 = time.perf_counter()
         for batch in train_loader:
             batch = _to_device(batch, device)
-            loss, policy_loss, value_loss, logits = _losses(
-                net, batch, cfg.value_weight, cfg.rank_weight
+            loss, policy_loss, value_loss, logits, aux_loss = _losses(
+                net, batch, cfg.value_weight, cfg.rank_weight, cfg.aux_weight
             )
             opt.zero_grad(set_to_none=True)
             loss.backward()
@@ -348,11 +376,12 @@ def train(cfg: TrainConfig) -> dict[str, float]:
                 print(
                     f"epoch {epoch} step {step} loss {loss.item():.4f} "
                     f"policy {policy_loss.item():.4f} value {value_loss.item():.4f} "
-                    f"batch_top1 {acc:.3f}",
+                    f"batch_top1 {acc:.3f}"
+                    + (f" aux {aux_loss.item():.4f}" if net.cfg.aux_head else ""),
                     flush=True,
                 )
             if cfg.val_every_steps and step % cfg.val_every_steps == 0:
-                last = checkpoint(evaluate(net, val_loader, device, cfg.value_weight), epoch, t0)
+                last = checkpoint(validate(), epoch, t0)
                 t0 = time.perf_counter()
                 if selection_score(last) < best_score - 1e-4:
                     best_score, stale = selection_score(last), 0
@@ -371,7 +400,7 @@ def train(cfg: TrainConfig) -> dict[str, float]:
                 stop = True
                 break
         if not cfg.val_every_steps:
-            last = checkpoint(evaluate(net, val_loader, device, cfg.value_weight), epoch, t0)
+            last = checkpoint(validate(), epoch, t0)
         if stop:
             break
 
@@ -379,11 +408,11 @@ def train(cfg: TrainConfig) -> dict[str, float]:
     # unvalidated -- without this the final steps are trained and then
     # discarded, and `last.pt` lags the model that actually exists.
     if cfg.val_every_steps and last.get("step") != step:
-        last = checkpoint(evaluate(net, val_loader, device, cfg.value_weight), epoch, t0)
+        last = checkpoint(validate(), epoch, t0)
     return last
 
 
-_ARCH_FLAGS = ("value_simplex", "aux_head")
+_ARCH_FLAGS = ("value_simplex", "aux_head", "aux_vp_to_come")
 
 
 def parse_arch(text: str) -> dict:
@@ -417,6 +446,9 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--resume", type=Path, default=None)
     parser.add_argument("--allow-dirty-out", action="store_true")
     parser.add_argument("--rank-weight", type=float, default=0.0)
+    parser.add_argument("--aux-weight", type=float, default=0.0,
+                        help="MSE weight on the aux head (final economy + rest-of-game VP "
+                             "by source); > 0 adds the head")
     parser.add_argument("--weight-power", type=float, default=1.0)
     parser.add_argument(
         "--min-mover-mu", type=float, default=None,
@@ -449,6 +481,7 @@ def main(argv: list[str] | None = None) -> None:
             resume=args.resume,
             allow_dirty_out=args.allow_dirty_out,
             rank_weight=args.rank_weight,
+            aux_weight=args.aux_weight,
             weight_power=args.weight_power,
             min_mover_mu=args.min_mover_mu,
             mover_mu_center=args.mover_mu_center,
