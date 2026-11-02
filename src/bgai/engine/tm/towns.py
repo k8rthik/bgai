@@ -308,6 +308,16 @@ def record_founded_town(state: GameState, faction: str, cluster: frozenset[str])
     return replace(state, founded_towns=new_founded)
 
 
+def town_tile_vp(faction: str, tile: str) -> int:
+    """VP that founding a town with ``tile`` grants ``faction``, apart from
+    the round's scoring tile: the tile's own VP plus the faction's TOWN
+    passive (Witches +5). ``apply_town_tile`` grants exactly this, and the
+    training targets attribute town VP by calling it."""
+    town_tile = TOWN_TILES[tile]
+    passive = FACTIONS[faction].special_gain.get("TOWN", {})
+    return town_tile.vp + town_tile.gain.get("VP", 0) + passive.get("VP", 0)
+
+
 def apply_town_tile(state: GameState, faction: str, tile: str) -> GameState:
     """Grant ``tile``'s VP + resource gains (and faction TOWN passives).
 
@@ -333,7 +343,7 @@ def apply_town_tile(state: GameState, faction: str, tile: str) -> GameState:
     town_tile = TOWN_TILES[tile]
     fs = state.factions[faction]
 
-    vp = town_tile.vp
+    vp = town_tile_vp(faction, tile)
     keys = 0
     coins = 0
     workers = 0
@@ -353,7 +363,7 @@ def apply_town_tile(state: GameState, faction: str, tile: str) -> GameState:
         elif resource == "PW":
             power_gain += amount
         elif resource == "VP":
-            vp += amount
+            continue
         else:
             raise ValueError(f"unhandled town-tile gain key {resource!r} in {tile}")
 
@@ -362,7 +372,6 @@ def apply_town_tile(state: GameState, faction: str, tile: str) -> GameState:
         vp += scored_vp(current_tile, tile, "gain")
 
     passive = FACTIONS[faction].special_gain.get("TOWN", {})
-    vp += passive.get("VP", 0)
     coins += passive.get("C", 0)
     workers += passive.get("W", 0)
     priests += passive.get("P", 0)
