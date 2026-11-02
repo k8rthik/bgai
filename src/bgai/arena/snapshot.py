@@ -8,7 +8,7 @@ position looks the same in both.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 
 from bgai.arena.driver import SimState
 from bgai.data.ledger_parser import ParsedCommand
@@ -277,7 +277,7 @@ def vps(game: GameState) -> dict[str, int]:
     return {f: game.factions[f].vp for f in game.setup.factions}
 
 
-def setup_json(setup: GameSetup, towns: Mapping[str, int]) -> dict:
+def setup_json(setup: GameSetup, towns: Iterable[str]) -> dict:
     """The fixed table: seats, colours, round and bonus tiles with texts."""
     score_ids = [score_tile_id(t) for t in setup.score_tiles]
     return {
