@@ -76,14 +76,6 @@ from typing import Any
 import polars as pl
 
 from bgai.data.ledger_parser import Kind, ParsedCommand
-
-# Phase 5 imitation capture (plan 2026-08-04-imitation-phase5, Task 2):
-# called with the PRE-apply state, acting faction, and command for every
-# Kind.DECISION command replayed. Purely observational -- replay behavior
-# is bit-identical with or without a hook installed.
-DecisionHook = Callable[["GameState", str, ParsedCommand], None]
-# (pre, faction, cmd, post, oracle_cult) after every ``apply()`` the replay makes
-ApplyHook = Callable[["GameState", str, ParsedCommand, "GameState", "str | None"], None]
 from bgai.engine.tm.apply import apply
 from bgai.engine.tm.round_flow import (
     advance_turn,
@@ -96,6 +88,15 @@ from bgai.engine.tm.round_flow import (
 )
 from bgai.engine.tm.setup import load_setup
 from bgai.engine.tm.state import GameState, Phase, active_faction, cult_string, with_faction
+
+# Phase 5 imitation capture (plan 2026-08-04-imitation-phase5, Task 2):
+# called with the PRE-apply state, acting faction, and command for every
+# Kind.DECISION command replayed. Purely observational -- replay behavior
+# is bit-identical with or without a hook installed.
+DecisionHook = Callable[[GameState, str, ParsedCommand], None]
+# (pre, faction, cmd, post, oracle_cult) after every ``apply()`` the replay
+# makes; observational in the same way.
+ApplyHook = Callable[[GameState, str, ParsedCommand, GameState, "str | None"], None]
 
 _MAIN_TRACK_VERBS = frozenset(
     {"build", "upgrade", "action", "advance", "pass", "send", "dig", "transform", "bridge", "connect"}
