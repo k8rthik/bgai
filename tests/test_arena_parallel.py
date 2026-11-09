@@ -54,16 +54,6 @@ def test_seat_rotations_still_cover_every_seat(monkeypatch) -> None:
     assert len(series.results) == 4, "one table is four mirrored rotations"
 
 
-@pytest.mark.xfail(
-    reason="KNOWN: a sharded run plays the same setups but not bit-identical "
-    "games. run_series is deterministic in-process (identical calls repeat "
-    "identically) and setup ids match across the split, so the divergence is "
-    "inside run_game, not in table selection -- unresolved. Ranking is "
-    "unaffected: within one run every agent still faces the same setups in "
-    "mirrored rotations, which is what a comparison needs. Reproducing an "
-    "exact sequential series still requires --workers 1.",
-    strict=False,
-)
 def test_parallel_matches_sequential_exactly() -> None:
     """Same games AND same ratings. TrueSkill is order-dependent, so a
     shard-major merge silently ranks agents differently -- the first

@@ -256,3 +256,7 @@ def test_worker_pool_writes_the_same_shards_as_one_process(ckpt, selfplay, tmp_p
     pooled = json.loads((out / "manifest.json").read_text())
     serial = json.loads((selfplay / "manifest.json").read_text())
     assert pooled["shards"] == serial["shards"]
+    for shard in serial["shards"]:  # worker processes hash differently
+        a, b = _arrays(out / shard["file"]), _arrays(selfplay / shard["file"])
+        assert a.keys() == b.keys()
+        assert all(np.array_equal(a[k], b[k]) for k in a)
