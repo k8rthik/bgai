@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -76,8 +77,7 @@ def extract_game(
         meta_df = pl.read_parquet("data/datasets/games_meta.parquet")
     vps = _final_vps_by_faction(game_id, meta_df)
 
-    # a record's rest-of-game targets exist only once the replay has finished
-    pending: list[tuple[dict[str, Any], VpSnapshot, tuple[str, ...]]] = []
+    pending: list[PendingRecord] = []
     ledger = VpLedger()
     unmatched = 0
 
@@ -90,25 +90,9 @@ def extract_game(
         if chosen is None:
             unmatched += 1
             return
-        cand_arr = np.stack([encode_move(c, state, faction) for c in candidates])
-        seats = state.setup.factions
-        pivot = seats.index(faction)
-        order = seats[pivot:] + seats[:pivot]
-        enc = encode_state(state, faction)
-        fields = dict(
-            hex_planes=enc.hex_planes,
-            globals=enc.globals,
-            candidates=cand_arr,
-            chosen=chosen,
-            final_vps=np.array([vps[f] for f in order], dtype=np.int16),
-            season=provenance.season,
-            division=provenance.division,
-            period=provenance.period,
-            weight=provenance.weight,
-            mover_faction_id=FACTION_INDEX[faction],
-            mover_mu=provenance.seat_mu.get(faction, math.nan),
+        pending.append(
+            pending_record(state, faction, candidates, chosen, vps, provenance, ledger)
         )
-        pending.append((fields, ledger.snapshot(state), order))
 
     result = replay_game(
         game_id, moves_df, deltas_df, on_decision=hook, on_apply=ledger.on_apply
@@ -116,14 +100,57 @@ def extract_game(
     if result.error is not None:
         raise RuntimeError(f"{game_id} failed to replay during extraction: {result.error}")
     try:
-        records = [
-            DecisionRecord(
-                **fields,
-                vp_to_come=ledger.targets(snap, order, vps),
-                final_towns=np.array([ledger.towns[f] for f in order], dtype=np.int8),
-            )
-            for fields, snap, order in pending
-        ]
+        records = [p.finish(ledger, vps) for p in pending]
     except ValueError as exc:
         raise RuntimeError(f"{game_id}: rest-of-game VP invariant broken: {exc}") from exc
     return records, unmatched
+
+
+@dataclass(frozen=True)
+class PendingRecord:
+    """A decision record whose rest-of-game targets wait for the game to end."""
+
+    fields: dict[str, Any]
+    snapshot: VpSnapshot
+    order: tuple[str, ...]
+
+    def finish(self, ledger: VpLedger, final_vp: Mapping[str, int]) -> DecisionRecord:
+        """``ledger`` must have seen the whole game. Raises ``ValueError``
+        when the ``vp_to_come`` invariant fails."""
+        return DecisionRecord(
+            **self.fields,
+            vp_to_come=ledger.targets(self.snapshot, self.order, dict(final_vp)),
+            final_towns=np.array([ledger.towns[f] for f in self.order], dtype=np.int8),
+        )
+
+
+def pending_record(
+    state: GameState,
+    faction: str,
+    candidates: tuple[ParsedCommand, ...],
+    chosen: int,
+    final_vp: Mapping[str, int],
+    provenance: GameProvenance,
+    ledger: VpLedger,
+) -> PendingRecord:
+    """Encode the decision ``faction`` faces in ``state`` (``chosen`` indexes
+    ``candidates``) and snapshot ``ledger``, which must be caught up to
+    ``state``."""
+    seats = state.setup.factions
+    pivot = seats.index(faction)
+    order = seats[pivot:] + seats[:pivot]
+    enc = encode_state(state, faction)
+    fields = dict(
+        hex_planes=enc.hex_planes,
+        globals=enc.globals,
+        candidates=np.stack([encode_move(c, state, faction) for c in candidates]),
+        chosen=chosen,
+        final_vps=np.array([final_vp[f] for f in order], dtype=np.int16),
+        season=provenance.season,
+        division=provenance.division,
+        period=provenance.period,
+        weight=provenance.weight,
+        mover_faction_id=FACTION_INDEX[faction],
+        mover_mu=provenance.seat_mu.get(faction, math.nan),
+    )
+    return PendingRecord(fields, ledger.snapshot(state), order)

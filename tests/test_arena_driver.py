@@ -8,7 +8,11 @@ disturb the parent or each other.
 
 from __future__ import annotations
 
+import json
+import os
 import random
+import subprocess
+import sys
 
 from bgai.arena.driver import advance, decision, new_game
 from bgai.engine.tm.setup import load_setup
@@ -115,3 +119,37 @@ def test_pass_with_banked_extra_actions_does_not_strand_the_faction() -> None:
     next_faction, next_offer = nxt
     assert next_offer, "decision() must never return an empty offer"
     assert next_faction != faction, "a passed faction must not stay active"
+
+
+_HASH_PROBE = """
+import json, random
+from bgai.agents.random_agent import RandomAgent
+from bgai.arena.driver import _spade_decision, advance, decision, new_game
+from bgai.arena.setups import sample_setup
+
+sim = new_game(sample_setup(random.Random(0)))
+rng, agent, moves, spade_choices = random.Random(0), RandomAgent(), [], 0
+while (pending := decision(sim)) is not None:
+    faction, offer = pending
+    spade_choices += _spade_decision(sim.game) is not None and len(offer) > 2
+    choice = agent.choose(sim.game, faction, offer, rng)
+    moves.append(repr(choice))
+    sim = advance(sim, choice, current=pending)
+print(json.dumps({"moves": moves, "spade_choices": spade_choices}))
+"""
+
+
+def test_spade_window_offers_do_not_follow_the_hash_seed() -> None:
+    # legal-move generation iterates sets, so an offer left in generation
+    # order makes the same seeded game diverge between processes
+    def run(hash_seed: str) -> dict:
+        done = subprocess.run(
+            [sys.executable, "-c", _HASH_PROBE],
+            env={**os.environ, "PYTHONHASHSEED": hash_seed},
+            capture_output=True, text=True, check=True,
+        )
+        return json.loads(done.stdout)
+
+    first, second = run("1"), run("2")
+    assert first["spade_choices"] >= 2
+    assert first == second

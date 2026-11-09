@@ -315,7 +315,7 @@ def _spade_decision(game: GameState) -> tuple[str, tuple[ParsedCommand, ...]] | 
             return None  # settled automatically
         balance = game.factions[faction].spades_available
         forfeit = cmd("lose_spade", kind=Kind.BOOKKEEPING, n1=balance)
-        return faction, transforms + (forfeit,)
+        return faction, canonical_moves(transforms) + (forfeit,)
     return None
 
 
