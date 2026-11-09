@@ -59,6 +59,22 @@ record lands on the train side of whichever human set it is merged with."""
 SELFPLAY_MOVER_MU = 99.0
 """Above any ``--min-mover-mu`` cut (human ratings top out near 45), so a
 skill filter keeps these records."""
+EXPLORE_DECISIONS = 10
+"""Each seat's first N real choices sample the prior at T=1, argmax after.
+
+Argmax play is deterministic per setup, and 250k games over the 64k clean
+setups would be ~74% duplicates, so some sampling is needed. It saturates
+fast. Measured with base_v7mu26_aux05 on 100 setups x 2 replicate games;
+seat VP vs argmax (110.9) is paired over 400 setups, except N=3 (100):
+
+    N    replicate |dVP|/seat   records inside window   seat VP vs argmax
+    0          0.0                     0%                  0.0
+    3         14.4                     3%                 +0.2
+    10        15.6                    11%                 -1.5 +/- 0.4
+    30        16.0                    34%                 -4.2 +/- 0.4
+
+AlphaZero's 30 buys 0.4 VP more spread than 10 for 4 VP weaker games and a
+third of the records labelled through sampled moves."""
 
 
 @dataclass(frozen=True)
@@ -104,10 +120,11 @@ class _Recorder:
 class PriorPlayer:
     """Every seat of one game, played from the net's prior.
 
-    ``MCTSAgent`` at 0 simulations expands the root and stops: one forward
-    pass per decision. Its argmax is the move ``MCTSAgent(simulations=1)``
-    plays, since a lone PUCT descent from an unvisited root picks the top
-    prior, at half the net calls. Each seat's first ``explore`` real choices
+    One ``MCTSAgent._evaluate`` per decision, the root expansion of a
+    search. Its argmax is the move ``MCTSAgent(simulations=1)`` plays,
+    since a lone PUCT descent from an unvisited root picks the top prior,
+    in half the time (measured 0.26 vs 0.51 s a game). Each seat's first
+    ``explore`` real choices
     sample the prior at ``temperature`` instead; build one player per game.
     """
 
@@ -124,9 +141,9 @@ class PriorPlayer:
     ) -> ParsedCommand:
         if len(offer) == 1:
             return offer[0]
-        root = self.agent.search(sim)
-        assert root is not None
-        priors = np.asarray(root.priors, dtype=np.float64)
+        # search() would re-enumerate the offer run_game already holds
+        priors, _value = self.agent._evaluate(sim.game, faction, offer)
+        priors = priors.astype(np.float64)
         sample = self.temperature > 0 and self._choices[faction] < self.explore
         self._choices[faction] += 1
         if not sample:
@@ -369,7 +386,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--positions-per-game", type=int, default=12)
     parser.add_argument("--temperature", type=float, default=1.0,
                         help="prior temperature while exploring; 0 plays argmax throughout")
-    parser.add_argument("--explore-decisions", type=int, default=30,
+    parser.add_argument("--explore-decisions", type=int, default=EXPLORE_DECISIONS,
                         help="each seat's first N real choices sample the prior")
     args = parser.parse_args(argv)
     if min(args.games, args.workers, args.games_per_shard, args.positions_per_game) < 1:
