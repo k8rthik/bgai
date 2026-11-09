@@ -26,6 +26,16 @@ from bgai.training.vp_to_come import VP_TO_COME_SCALE
 
 Split = Literal["train", "val"]
 
+
+def val_mask(
+    seasons: np.ndarray, periods: np.ndarray, val_season_min: int, val_period_min: int
+) -> np.ndarray:
+    """Which records fall on the validation side of a manifest's boundary.
+    League games split on season exactly as they always did; population
+    games split on the date that boundary implies."""
+    is_league = seasons != NO_SEASON
+    return np.where(is_league, seasons >= val_season_min, periods >= val_period_min)
+
 DEFAULT_CACHED_SHARDS = 6
 """Resident shard budget. At ~193 MB decompressed this is ~1.2 GB, which
 pairs with ``ShardBlockSampler(shards_per_block=4)`` -- the block plus
@@ -101,12 +111,7 @@ class ImitationDataset(Dataset):
             with np.load(path) as data:
                 seasons, periods = data["season"], data["period"]
                 mover_mu = data["mover_mu"] if min_mover_mu is not None else None
-            # league games split on season exactly as they always did;
-            # population games split on the date that boundary implies
-            is_league = seasons != NO_SEASON
-            is_val = np.where(
-                is_league, seasons >= self.val_season_min, periods >= self.val_period_min
-            )
+            is_val = val_mask(seasons, periods, self.val_season_min, self.val_period_min)
             mask = is_val if split == "val" else ~is_val
             if mover_mu is not None:
                 # NaN (an unrated mover) compares False, so it is dropped

@@ -46,7 +46,7 @@ class ShardStats:
     failed_games: tuple[str, ...]
 
 
-def _pack(records: list[DecisionRecord]) -> dict[str, np.ndarray]:
+def pack_records(records: list[DecisionRecord]) -> dict[str, np.ndarray]:
     cand_counts = np.array([r.candidates.shape[0] for r in records], dtype=np.int32)
     return {
         "hex_planes": np.stack([r.hex_planes for r in records]),
@@ -126,7 +126,7 @@ def build(
         if not records:
             continue
         path = out_dir / f"shard_{shard_index:04d}.npz"
-        np.savez_compressed(path, **_pack(records))
+        np.savez_compressed(path, **pack_records(records))
         train_total += len(records) - n_val
         val_total += n_val
         shards.append({"file": path.name, "records": len(records), "games": len(batch)})
