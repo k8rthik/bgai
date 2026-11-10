@@ -9,6 +9,7 @@ ever fetched twice.
 
 Run: ``python -m bgai.data.crawl [catalogue_dir] [raw_games_dir]``
 Progress/status: ``python -m bgai.data.crawl --status``
+An explicit id list (one per line, fetched in order): ``python -m bgai.data.crawl --ids=FILE``
 """
 
 from __future__ import annotations
@@ -191,11 +192,16 @@ if __name__ == "__main__":
     raw_dir = Path(positional[1]) if len(positional) > 1 else DEFAULT_RAW_GAMES_DIR
 
     sleep_seconds = MIN_REQUEST_INTERVAL_SECONDS
+    ids_file = None
     for flag in flags:
         if flag.startswith("--sleep="):
-            sleep_seconds = float(flag.removeprefix("--sleep="))
+            sleep_seconds = max(MIN_REQUEST_INTERVAL_SECONDS, float(flag.removeprefix("--sleep=")))
+        if flag.startswith("--ids="):
+            ids_file = Path(flag.removeprefix("--ids="))
 
-    if "--status" in flags:
+    if ids_file is not None:
+        crawl_ids(ids_file.read_text().split(), raw_dir, sleep_seconds)
+    elif "--status" in flags:
         status(catalogue_dir, raw_dir)
     elif "--population" in flags:
         crawl_population(catalogue_dir, raw_dir, sleep_seconds)
