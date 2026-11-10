@@ -82,7 +82,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from bgai.engine.tm.board import RIVER, base_board
+from bgai.engine.tm.board import RIVER
 from bgai.engine.tm.connectivity import clusters, directly_adjacent
 from bgai.engine.tm.factions_data import FACTIONS, TOWN_SIZE
 from bgai.engine.tm.state import FactionState, GameState, with_faction
@@ -181,7 +181,7 @@ def _mermaid_river_cluster(
     through ordinary building-to-building adjacency only (no second river
     hop). Returns ``None`` if no building touches ``river`` at all.
     """
-    board = base_board()
+    board = state.setup.board
     seed = {h for h in board.adjacent.get(river, frozenset()) if h in building_hexes}
     if not seed:
         return None
@@ -207,7 +207,7 @@ def _mermaid_candidates(state: GameState, faction: str) -> tuple[frozenset[str],
     if not building_hexes:
         return ()
     founded = state.founded_towns.get(faction, ())
-    board = base_board()
+    board = state.setup.board
 
     results: list[frozenset[str]] = []
     seen_clusters: set[frozenset[str]] = set()

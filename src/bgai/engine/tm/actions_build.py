@@ -71,10 +71,10 @@ Ported from the reference implementation (jsnell/terra-mystica, MIT),
   ``GameOptions``), the ``BRIDGE_COUNT`` cap of 3 per faction (724-725,
   tracked on the new ``FactionState.bridges_built`` field -- see that
   field's docstring), and the ``bridgable`` geometry from ``map.pm``
-  ``setup_valid_bridges`` (164-203) -- ``_bridgable_pairs`` ports that
-  algorithm (see its own docstring) and was cross-checked against 29 real
+  ``setup_valid_bridges`` (164-203) -- ``board.Board.bridgable`` ports that
+  algorithm (see ``board._bridgable``) and was cross-checked against 29 real
   ``bridge X:Y`` ledger rows from the crawled corpus (zero mismatches; 29
-  is also the map's well-known total legal-bridge count).
+  is also the base map's well-known total legal-bridge count).
   ``detect_towns_from`` fires per endpoint (746-747); ``_maybe_queue_town``
   scans every faction cluster, so one call after placing is equivalent.
 
@@ -109,12 +109,11 @@ original detection pass is stale by then.
 from __future__ import annotations
 
 from dataclasses import replace
-from functools import lru_cache
 
 from bgai.data.ledger_parser import ParsedCommand
 from bgai.engine.tm import leech
 from bgai.engine.tm.apply import EngineError, pop_pending, push_pending, register_handler
-from bgai.engine.tm.board import RIVER, base_board
+from bgai.engine.tm.board import base_board
 from bgai.engine.tm.connectivity import clusters, reachable, teleport_crossing
 from bgai.engine.tm.cults import advance
 from bgai.engine.tm.factions.hooks import hooks_for
@@ -242,7 +241,7 @@ def _directly_adjacent_to_own_building(state: GameState, faction: str, hex_key: 
     """
     fs = state.factions[faction]
     own = frozenset().union(*fs.buildings.values()) if fs.buildings else frozenset()
-    board = base_board()
+    board = state.setup.board
     return any(hex_key in board.adjacent.get(b, frozenset()) for b in own)
 
 
@@ -408,62 +407,10 @@ def _maybe_queue_town(state: GameState, faction: str) -> GameState:
     return state
 
 
-@lru_cache(maxsize=1)
 def _bridgable_pairs() -> frozenset[frozenset[str]]:
-    """Legal bridge spans: ``map.pm`` ``setup_valid_bridges`` (lines 164-203).
-
-    Two land hexes are bridgable if they sit across a single-river-hex gap
-    in one of three geometric layouts (same column two rows apart with a
-    river/off-board pair between; or one of the two diagonal one-row
-    layouts with a river directly between), *and* they share at least one
-    common river-hex neighbor -- which is exactly what ``map.pm``'s
-    ``range{1}{other} == 1`` check means under ``setup_hex_ranges``'s
-    river-only BFS (a hex's river-distance-1 set is precisely "any hex
-    adjacent to a river hex that is itself adjacent to the source").
-    Cross-checked against 29 distinct real ``bridge X:Y`` ledger rows
-    pulled from the crawled corpus: zero mismatches (see task-8 report).
-    """
-    board = base_board()
-    by_coord = {(h.row, h.col): h.key for h in board.hexes.values()}
-
-    def get(row: int, col: int) -> str | None:
-        return by_coord.get((row, col))
-
-    def is_river(key: str | None) -> bool:
-        return key is not None and board.hexes[key].color == RIVER
-
-    pairs: set[frozenset[str]] = set()
-
-    def record(this_key: str, other_key: str | None) -> None:
-        if other_key is None or board.hexes[other_key].color == RIVER:
-            return
-        this_rivers = {n for n in board.adjacent[this_key] if board.hexes[n].color == RIVER}
-        other_rivers = {
-            n for n in board.adjacent.get(other_key, frozenset()) if board.hexes[n].color == RIVER
-        }
-        if this_rivers & other_rivers:
-            pairs.add(frozenset({this_key, other_key}))
-
-    for h in board.hexes.values():
-        if h.color == RIVER:
-            continue
-        row, col = h.row, h.col
-        offset_col = col - 1 if row % 2 == 0 else col
-
-        sw, se = get(row + 1, offset_col), get(row + 1, offset_col + 1)
-        if (
-            (is_river(sw) and is_river(se))
-            or (is_river(sw) and se is None)
-            or (is_river(se) and sw is None)
-        ):
-            record(h.key, get(row + 2, col))
-
-        if is_river(get(row, col - 1)) and is_river(get(row + 1, offset_col)):
-            record(h.key, get(row + 1, offset_col - 1))
-        if is_river(get(row, col + 1)) and is_river(get(row + 1, offset_col + 1)):
-            record(h.key, get(row + 1, offset_col + 2))
-
-    return frozenset(pairs)
+    """The original map's legal bridge spans. Engine code reads the game's
+    own map through ``state.setup.board.bridgable``."""
+    return base_board().bridgable
 
 
 # --------------------------------------------------------------------------
@@ -714,7 +661,7 @@ def handle_bridge(state: GameState, faction: str, cmd: ParsedCommand) -> GameSta
         )
 
     pair = frozenset({a, b})
-    if pair not in _bridgable_pairs():
+    if pair not in state.setup.board.bridgable:
         raise EngineError(
             f"{a}:{b} is not a legal bridge span", state=state, faction=faction, cmd=cmd
         )

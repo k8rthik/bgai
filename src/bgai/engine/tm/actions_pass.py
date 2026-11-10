@@ -99,7 +99,7 @@ from dataclasses import replace
 
 from bgai.data.ledger_parser import ParsedCommand
 from bgai.engine.tm.apply import EngineError, push_pending, register_handler
-from bgai.engine.tm.board import RIVER, base_board
+from bgai.engine.tm.board import RIVER
 from bgai.engine.tm.factions.hooks import HOOKS, FactionHooks, hooks_for
 from bgai.engine.tm.factions_data import FACTIONS
 from bgai.engine.tm.state import FactionState, GameState, PendingDecision, Phase, with_faction
@@ -330,7 +330,7 @@ def _rivers_between(
     ``handle_connect`` pick whichever one actually produces a qualifying
     town cluster instead of hard-erring on the ambiguity.
     """
-    board = base_board()
+    board = state.setup.board
     if loc not in board.adjacent or loc2 not in board.adjacent:
         raise EngineError(f"unknown hex {loc!r} or {loc2!r}", state=state, faction=faction, cmd=cmd)
     return sorted(

@@ -87,6 +87,8 @@ def _setup_key(setup: GameSetup) -> tuple:
         setup.bonus_tiles,
         setup.player_count,
         _sorted_items(setup.dropped_at_row),
+        setup.board,
+        _sorted_items(setup.starting_vp),
     )
 
 
