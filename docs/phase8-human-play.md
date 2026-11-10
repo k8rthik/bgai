@@ -82,3 +82,26 @@ infrastructure, and both preserve the "vs. real humans" measurement the
 master plan wants. The corpus itself remains untouched by this decision:
 it was gathered under the site's published rules and needs no further
 access.
+
+## Bulk crawl request (drafted 2026-11-10, for the user to send)
+
+The remaining finished games with base-game factions (62,110: 5,044 four-player base-map games, 27,611 two/three/five-player base-map games, 29,455 on other maps) are only available under `/app/view-game/`, which robots.txt disallows. `/data/` (allowed) has stats, ratings and monthly event feeds, but no move logs. The user chose to ask the operator before crawling them; the crawler (`python -m bgai.data.crawl --ids=FILE`, id list in `scratch/goal_top_decile/crawl_ids.txt`) stays idle until there is a reply, and then carries the address that reply went to as its contact.
+
+> Subject: Permission to download about 62,000 finished game logs (Terra Mystica AI research)
+>
+> Hi Juho,
+>
+> I'm working on a Terra Mystica AI as a personal research project. It learns from finished games on terra.snellman.net, using a rules engine validated against your ledger deltas.
+>
+> Earlier I fetched about 76,000 finished 4-player games from /app/view-game/, at no more than one request per second with a user agent naming the project and a contact address. I'd like to fetch the remaining finished games that use base-game factions, about 62,000 (around 5,000 4-player base-map games, the rest 2/3/5-player and other maps). Since robots.txt disallows /app/, I wanted to ask you first.
+>
+> If you're OK with it, the plan is:
+> - one request at a time, at most one per second (about 17 hours in total), backing off on any error or slow response;
+> - each game fetched once and cached, never re-fetched;
+> - at whatever hours you prefer, or slower if you'd rather;
+> - user agent "bgai-research/0.1 (Terra Mystica AI research; contact: <this address>)".
+>
+> If there's a bulk export or a better way to get finished game logs, I'd gladly use that instead. And if you'd rather I didn't, that's completely fine.
+>
+> Thanks for running the site and keeping its data available,
+> <your name or alias>
