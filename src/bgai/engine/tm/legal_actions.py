@@ -49,7 +49,6 @@ docstring).
 from __future__ import annotations
 
 from bgai.data.ledger_parser import ParsedCommand
-from bgai.engine.tm.actions_build import _bridgable_pairs
 from bgai.engine.tm.board import RIVER, base_board
 from bgai.engine.tm.connectivity import reachable, teleport_crossing
 from bgai.engine.tm.cults import PRIEST_SLOT_STEPS
@@ -334,7 +333,7 @@ def bridge_moves(state: GameState, faction: str, fs: FactionState) -> list[Parse
     if fs.bridges_built >= BRIDGE_COUNT:
         return []
     moves: list[ParsedCommand] = []
-    for pair in _bridgable_pairs():
+    for pair in base_board().bridgable:
         if pair in state.bridges:
             continue
         a, b = sorted(pair)
