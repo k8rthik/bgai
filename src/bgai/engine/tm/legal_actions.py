@@ -49,7 +49,7 @@ docstring).
 from __future__ import annotations
 
 from bgai.data.ledger_parser import ParsedCommand
-from bgai.engine.tm.board import RIVER, base_board
+from bgai.engine.tm.board import RIVER, Board
 from bgai.engine.tm.connectivity import reachable, teleport_crossing
 from bgai.engine.tm.cults import PRIEST_SLOT_STEPS
 from bgai.engine.tm.factions.hooks import hooks_for
@@ -73,14 +73,13 @@ from bgai.engine.tm.towns import river_town_candidate
 _UPGRADE_FROM: dict[str, str] = {"TP": "D", "TE": "TP", "SH": "TP", "SA": "TE"}
 
 
-def _directly_adjacent_plain(fs: FactionState, hex_key: str) -> bool:
+def _directly_adjacent_plain(board: Board, fs: FactionState, hex_key: str) -> bool:
     """``actions_terraform.py``'s/``actions_build.py``'s identically-named
     helper (plain board adjacency only, bridges excluded -- ACTN's
     ``TF_NEED_HEX_ADJACENCY``), duplicated locally per those modules' own
     stated rationale.
     """
     own = frozenset().union(*fs.buildings.values()) if fs.buildings else frozenset()
-    board = base_board()
     return any(hex_key in board.adjacent.get(b, frozenset()) for b in own)
 
 
@@ -140,7 +139,7 @@ def build_moves(state: GameState, faction: str, fs: FactionState) -> list[Parsed
         # test_legal_soundness).
         if (
             free_tf
-            and _directly_adjacent_plain(fs, hex_key)
+            and _directly_adjacent_plain(state.setup.board, fs, hex_key)
             and _can_afford_build(state, faction, fs, hex_key, d_track.cost)
         ):
             moves.append(cmd("build", loc=hex_key))
@@ -197,7 +196,7 @@ def transform_moves(state: GameState, faction: str, fs: FactionState) -> list[Pa
     color = FACTIONS[faction].color
 
     if own_pending_index(state, faction, "free_tf") is not None:
-        board = base_board()
+        board = state.setup.board
         own = frozenset().union(*fs.buildings.values()) if fs.buildings else frozenset()
         candidates: set[str] = set()
         for b in own:
@@ -333,7 +332,7 @@ def bridge_moves(state: GameState, faction: str, fs: FactionState) -> list[Parse
     if fs.bridges_built >= BRIDGE_COUNT:
         return []
     moves: list[ParsedCommand] = []
-    for pair in base_board().bridgable:
+    for pair in state.setup.board.bridgable:
         if pair in state.bridges:
             continue
         a, b = sorted(pair)
@@ -361,7 +360,7 @@ def marker_decline_moves(state: GameState, faction: str) -> list[ParsedCommand]:
 def connect_moves(state: GameState, faction: str, fs: FactionState) -> list[ParsedCommand]:
     if faction != "mermaids":
         return []
-    board = base_board()
+    board = state.setup.board
     # ``river_town_candidate`` is None for any river hex touching none of
     # the faction's buildings (its seed set is empty), so only rivers
     # adjacent to a building can qualify -- a handful, not all 36.

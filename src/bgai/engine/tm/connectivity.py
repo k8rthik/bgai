@@ -70,7 +70,7 @@ from __future__ import annotations
 
 from collections import deque
 
-from bgai.engine.tm.board import RIVER, Board, base_board, hex_distance
+from bgai.engine.tm.board import RIVER, Board, hex_distance
 from bgai.engine.tm.factions_data import FACTIONS
 from bgai.engine.tm.memo import state_memo
 from bgai.engine.tm.state import GameState
@@ -89,7 +89,7 @@ def directly_adjacent(state: GameState, hex_key: str) -> frozenset[str]:
     ``commands.pm`` ``command_bridge`` (lines 734-735) has mutated the
     map's adjacency table to include built bridges.
     """
-    board = base_board()
+    board = state.setup.board
     plain = board.adjacent.get(hex_key, frozenset())
     if not state.bridges:
         return plain
@@ -187,7 +187,7 @@ def _plain_reach(state: GameState, faction: str) -> frozenset[str]:
     """Union of direct adjacency (bridges included) and shipping range
     over every one of ``faction``'s building hexes -- the two range
     modes ``check_reachable`` tries before the teleport table."""
-    board = base_board()
+    board = state.setup.board
     ship_level = effective_shipping(state, faction)
     result: set[str] = set()
     for loc in _faction_buildings(state, faction):
@@ -204,7 +204,7 @@ def _teleport_reach_all(state: GameState, faction: str) -> frozenset[str]:
     teleport = FACTIONS[faction].teleport
     if teleport is None:
         return frozenset()
-    board = base_board()
+    board = state.setup.board
     fs = state.factions[faction]
     effective_range = min(teleport.range + fs.teleport_level, teleport.max_range)
     result: set[str] = set()
@@ -302,7 +302,7 @@ def _clusters(
     if not building_hexes:
         return ()
 
-    board = base_board()
+    board = state.setup.board
     river_neighbors: dict[str, frozenset[str]] = {}
     if river_skip:
         river_neighbors = {

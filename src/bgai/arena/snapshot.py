@@ -250,7 +250,7 @@ def _faction_json(game: GameState, faction: str) -> dict:
 
 
 def state_json(game: GameState, bridge_owner: Mapping[frozenset[str], str]) -> dict:
-    base = base_board().hexes
+    base = game.setup.board.hexes
     hexes = {
         key: {"terrain": _terrain(hx.color), "building": hx.building, "owner": hx.owner}
         for key, hx in game.hexes.items()

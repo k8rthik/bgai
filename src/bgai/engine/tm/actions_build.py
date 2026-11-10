@@ -241,7 +241,7 @@ def _directly_adjacent_to_own_building(state: GameState, faction: str, hex_key: 
     """
     fs = state.factions[faction]
     own = frozenset().union(*fs.buildings.values()) if fs.buildings else frozenset()
-    board = base_board()
+    board = state.setup.board
     return any(hex_key in board.adjacent.get(b, frozenset()) for b in own)
 
 
@@ -408,7 +408,8 @@ def _maybe_queue_town(state: GameState, faction: str) -> GameState:
 
 
 def _bridgable_pairs() -> frozenset[frozenset[str]]:
-    """The original map's legal bridge spans (``board.Board.bridgable``)."""
+    """The original map's legal bridge spans. Engine code reads the game's
+    own map through ``state.setup.board.bridgable``."""
     return base_board().bridgable
 
 
@@ -660,7 +661,7 @@ def handle_bridge(state: GameState, faction: str, cmd: ParsedCommand) -> GameSta
         )
 
     pair = frozenset({a, b})
-    if pair not in base_board().bridgable:
+    if pair not in state.setup.board.bridgable:
         raise EngineError(
             f"{a}:{b} is not a legal bridge span", state=state, faction=faction, cmd=cmd
         )

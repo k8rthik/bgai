@@ -97,7 +97,7 @@ from dataclasses import replace
 
 from bgai.data.ledger_parser import ParsedCommand
 from bgai.engine.tm.apply import EngineError, pop_pending, register_handler
-from bgai.engine.tm.board import RIVER, base_board
+from bgai.engine.tm.board import RIVER
 from bgai.engine.tm.connectivity import reachable, teleport_crossing
 from bgai.engine.tm.factions.hooks import HOOKS, FactionHooks, hooks_for
 from bgai.engine.tm.factions_data import COLOR_WHEEL, FACTIONS
@@ -331,14 +331,14 @@ def _directly_adjacent_to_own_building(state: GameState, faction: str, hex_key: 
     $ok = 1; last } } die "Direct non-bridge adjacency required for
     transforming\n" if !$ok`` -- the ``next if ...bridge...`` explicitly
     *skips* any ``$from`` reached only via a bridge before checking plain
-    ``{adjacent}``). This is why this helper uses ``base_board().adjacent``
+    ``{adjacent}``). This is why this helper uses ``state.setup.board.adjacent``
     directly rather than ``connectivity.directly_adjacent`` (which folds
     bridge endpoints in, per that function's own docstring, and is correct
     for ``reachable()``/leech but wrong here).
     """
     fs = state.factions[faction]
     own = frozenset().union(*fs.buildings.values()) if fs.buildings else frozenset()
-    board = base_board()
+    board = state.setup.board
     return any(hex_key in board.adjacent.get(b, frozenset()) for b in own)
 
 

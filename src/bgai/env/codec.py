@@ -25,6 +25,7 @@ from typing import Any
 import orjson
 
 from bgai.arena.driver import SimState
+from bgai.engine.tm.board import Board, base_board, board_from_terrain
 from bgai.engine.tm.power import Power
 from bgai.engine.tm.setup import GameOptions, GameSetup
 from bgai.engine.tm.state import (
@@ -113,7 +114,7 @@ def _score_tile_in(raw: Mapping[str, Any]) -> ScoringTile:
 
 
 def setup_to_dict(setup: GameSetup) -> dict[str, Any]:
-    return {
+    out: dict[str, Any] = {
         "game_id": setup.game_id,
         "options": _options_out(setup.options),
         "factions": list(setup.factions),
@@ -122,6 +123,13 @@ def setup_to_dict(setup: GameSetup) -> dict[str, Any]:
         "player_count": setup.player_count,
         "dropped_at_row": {k: int(v) for k, v in sorted(setup.dropped_at_row.items())},
     }
+    # Written only off the defaults, so every base-map payload is unchanged
+    # and stays a valid v1 payload.
+    if setup.board is not base_board():
+        out["terrain"] = list(setup.board.terrain)
+    if setup.starting_vp:
+        out["starting_vp"] = {k: int(v) for k, v in sorted(setup.starting_vp.items())}
+    return out
 
 
 def setup_from_dict(raw: Mapping[str, Any]) -> GameSetup:
@@ -133,7 +141,18 @@ def setup_from_dict(raw: Mapping[str, Any]) -> GameSetup:
         bonus_tiles=tuple(_require(raw, "bonus_tiles")),
         player_count=int(_require(raw, "player_count")),
         dropped_at_row={k: int(v) for k, v in raw.get("dropped_at_row", {}).items()},
+        board=_board_in(raw.get("terrain")),
+        starting_vp={k: int(v) for k, v in raw.get("starting_vp", {}).items()},
     )
+
+
+def _board_in(terrain: Any) -> Board:
+    if terrain is None:
+        return base_board()
+    try:
+        return board_from_terrain(tuple(terrain))
+    except (TypeError, ValueError) as exc:
+        raise CodecError(f"invalid setup terrain: {exc}") from exc
 
 
 # --------------------------------------------------------------------------

@@ -11,9 +11,10 @@ the two things a rules engine needs before it can replay a game:
   else present in a game's option list (e.g. ``email-notify``, which is a
   notification preference, not a rules variant) is ignored.
 - :class:`GameSetup`: the fixed, pre-round-1 configuration of one game --
-  seat order, the 6 scoring tiles drawn for the 6 rounds, and the bonus-tile
-  subset in the pool -- built from the raw JSON's ``factions``, ``options``,
-  ``score_tiles``, and ``pool`` keys.
+  seat order, the 6 scoring tiles drawn for the 6 rounds, the bonus-tile
+  subset in the pool, and the map -- built from the raw JSON's ``factions``,
+  ``options``, ``score_tiles``, ``pool``, ``metadata.base_map`` and
+  ``vp_setup`` keys.
 
 Field discoveries worth recording (the raw JSON is not internally
 consistent about where some of this data lives):
@@ -43,6 +44,7 @@ from pathlib import Path
 
 import polars as pl
 
+from bgai.engine.tm.board import RIVER, Board, base_board, board_from_terrain, terrain_id
 from bgai.engine.tm.tiles import ScoringTile
 
 _BON_ID_RE = re.compile(r"BON\d+")
@@ -142,6 +144,14 @@ class GameSetup:
     the exact row, rather than reactively once some other faction's
     turn-order mismatch reveals it.
     """
+    board: Board = field(default_factory=base_board)
+    """The map this game is played on (``board.py`` module docstring).
+    Every engine geometry query reads it through ``state.setup.board``."""
+    starting_vp: Mapping[str, int] = field(default_factory=dict)
+    """``{faction: VP}`` overriding the default 20 starting VP, from the
+    raw JSON's ``vp_setup`` (``tracker.pm`` lines 198-201: a VP-variant
+    map's ``Game::Constants::vp_setups`` entry, applied per faction by
+    ``Game/Factions.pm`` lines 46-50). Empty on every non-variant map."""
 
 
 def _read_raw_game(game_id: str, raw_dir: Path) -> dict[str, object]:
@@ -245,6 +255,67 @@ def _resolve_bonus_tiles(
     return bonus_tiles
 
 
+def _resolve_board(game_id: str, raw: dict[str, object]) -> Board:
+    """The game's own map: ``metadata.base_map`` when present, else the
+    original map (``tracker.pm`` line 185). The terrain must hash to the
+    game's ``metadata.map_variant`` (``board.py`` module docstring), and the
+    board must match the geometry of every hex in the raw ``map`` snapshot.
+    That snapshot is the *final* board (terraformed colors), so it can
+    certify keys, coordinates and rivers but cannot supply the terrain.
+    """
+    metadata = raw.get("metadata")
+    metadata = metadata if isinstance(metadata, dict) else {}
+    map_variant = metadata.get("map_variant")
+    terrain = metadata.get("base_map")
+    if terrain is None:
+        board = base_board()
+        if map_variant is not None and map_variant != terrain_id(board.terrain):
+            raise ValueError(f"{game_id}: map_variant {map_variant!r} has no metadata.base_map")
+    else:
+        if not isinstance(terrain, list) or not all(isinstance(t, str) for t in terrain):
+            raise ValueError(f"{game_id}: metadata.base_map is not a list of terrain tokens")
+        try:
+            board = board_from_terrain(tuple(terrain))
+        except ValueError as exc:
+            raise ValueError(f"{game_id}: metadata.base_map invalid: {exc}") from exc
+        vp_variant = metadata.get("vp_variant")
+        if map_variant is not None and terrain_id(board.terrain, vp_variant) != map_variant:
+            raise ValueError(
+                f"{game_id}: metadata.base_map does not hash to map_variant {map_variant!r}"
+            )
+    _check_map_snapshot(game_id, board, raw.get("map"))
+    return board
+
+
+def _check_map_snapshot(game_id: str, board: Board, snapshot: object) -> None:
+    if not isinstance(snapshot, dict):
+        return
+    cells = {
+        key: cell
+        for key, cell in snapshot.items()
+        if isinstance(cell, dict) and cell.get("row") is not None
+    }
+    if set(cells) != set(board.hexes):
+        raise ValueError(f"{game_id}: raw map hexes differ from the board's hexes")
+    for key, cell in cells.items():
+        hex_ = board.hexes[key]
+        same_place = (int(cell["row"]), int(cell["col"])) == (hex_.row, hex_.col)
+        same_river = (cell.get("color") == RIVER) == (hex_.color == RIVER)
+        if not (same_place and same_river):
+            raise ValueError(f"{game_id}: raw map hex {key} disagrees with the board")
+
+
+def _resolve_starting_vp(game_id: str, raw: dict[str, object]) -> Mapping[str, int]:
+    vp_setup = raw.get("vp_setup")
+    if vp_setup is None:
+        return {}
+    if not isinstance(vp_setup, dict) or not all(
+        isinstance(vp, int) and not isinstance(vp, bool) for vp in vp_setup.values()
+    ):
+        raise ValueError(f"{game_id}: raw JSON 'vp_setup' is not a {{faction: int}} dict")
+    return dict(vp_setup)
+
+
 def _resolve_dropped_at_row(raw: dict[str, object]) -> Mapping[str, int]:
     """``GameSetup.dropped_at_row`` docstring: scan the raw ledger's own
     comment rows for ``"<faction> dropped from the game"`` -- the exact
@@ -286,4 +357,6 @@ def load_setup(game_id: str, raw_dir: Path = Path("data/raw/games")) -> GameSetu
         bonus_tiles=bonus_tiles,
         player_count=player_count,
         dropped_at_row=dropped_at_row,
+        board=_resolve_board(game_id, raw),
+        starting_vp=_resolve_starting_vp(game_id, raw),
     )

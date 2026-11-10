@@ -9,7 +9,6 @@ spec's facts/judgment boundary): numbers and board contents, no evaluation.
 from __future__ import annotations
 
 from bgai.data.ledger_parser import ParsedCommand
-from bgai.engine.tm.board import base_board
 from bgai.engine.tm.factions_data import CULTS
 from bgai.engine.tm.state import GameState, active_faction
 from bgai.engine.tm.tiles import BONUS_TILES, SCORE_TILES
@@ -187,7 +186,7 @@ def render_state(state: GameState, viewer: str | None = None) -> str:
             f" | priest slots used {taken}/{len(slots)}"
         )
 
-    board = base_board()
+    board = state.setup.board
     occupied = [
         f"  {key} {hx.color} {hx.building} {hx.owner}"
         for key, hx in sorted(state.hexes.items())

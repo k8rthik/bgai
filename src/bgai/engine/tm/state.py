@@ -6,7 +6,8 @@ No move legality, no `apply`: that belongs to a later task. Field names and
 shapes are frozen API per the task-3 brief; later tasks add fields via
 migration rather than repurposing these.
 
-Starting VP is 20 for every faction (deltas-oracle setup rows). Priest pool
+Starting VP is 20 for every faction (deltas-oracle setup rows) unless the
+map is a VP variant (``GameSetup.starting_vp``). Priest pool
 starts at ``MAX_PRIESTS`` for every faction regardless of starting priests
 in hand, per the brief's explicit ``FactionState.initial`` contract.
 """
@@ -17,12 +18,14 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from enum import Enum
 
-from bgai.engine.tm.board import base_board
+from bgai.engine.tm.board import Board
 from bgai.engine.tm.cults import PRIEST_SLOT_STEPS
 from bgai.engine.tm.factions_data import CULTS, FACTIONS, MAX_PRIESTS, FactionData
 from bgai.engine.tm.power import Power
 from bgai.engine.tm.setup import GameSetup
 from bgai.engine.tm.tiles import FAVOR_POOL_COUNTS, TILE_OPTIONS, TOWN_POOL_COUNTS
+
+DEFAULT_STARTING_VP = 20
 
 
 class Phase(Enum):
@@ -160,7 +163,7 @@ class FactionState:
     """
 
     @classmethod
-    def initial(cls, data: FactionData) -> FactionState:
+    def initial(cls, data: FactionData, vp: int = DEFAULT_STARTING_VP) -> FactionState:
         return cls(
             name=data.name,
             coins=data.coins,
@@ -168,7 +171,7 @@ class FactionState:
             priests=data.priests,
             priest_pool=MAX_PRIESTS,
             power=Power(*data.power),
-            vp=20,
+            vp=vp,
             shipping=data.shipping.level,
             dig_level=data.dig.level,
             teleport_level=0,
@@ -186,8 +189,7 @@ class FactionState:
         )
 
 
-def _initial_hexes() -> dict[str, HexState]:
-    board = base_board()
+def _initial_hexes(board: Board) -> dict[str, HexState]:
     return {
         key: HexState(color=hex_.color, building=None, owner=None)
         for key, hex_ in board.hexes.items()
@@ -225,7 +227,12 @@ class GameState:
 
     @classmethod
     def initial(cls, setup: GameSetup) -> GameState:
-        factions = {name: FactionState.initial(FACTIONS[name]) for name in setup.factions}
+        factions = {
+            name: FactionState.initial(
+                FACTIONS[name], setup.starting_vp.get(name, DEFAULT_STARTING_VP)
+            )
+            for name in setup.factions
+        }
         cults = {name: dict(FACTIONS[name].cults) for name in setup.factions}
         empty_priest_slots = tuple(None for _ in PRIEST_SLOT_STEPS)
         return cls(
@@ -248,7 +255,7 @@ class GameState:
             # faction that actually passed first in round 1).
             active_index=0,
             pending=(),
-            hexes=_initial_hexes(),
+            hexes=_initial_hexes(setup.board),
             bridges=frozenset(),
             factions=factions,
             cults=cults,
