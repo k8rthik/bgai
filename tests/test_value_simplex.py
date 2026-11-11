@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import pytest
 import torch
+from selfplay_helpers import four_seats
 
+from bgai.training.encode_move import MOVE_FIELDS
 from bgai.training.encode_state import (
     GLOBAL_DIM,
     HEX_FEAT_DIM,
@@ -25,6 +27,7 @@ from bgai.training.encode_state import (
     SEAT_MASK,
 )
 from bgai.training.model import ModelConfig, PolicyValueNet
+from bgai.training.train import _losses
 
 
 def _net(**kw) -> PolicyValueNet:
@@ -95,3 +98,38 @@ def test_config_is_recovered_from_a_checkpoint() -> None:
     # checkpoints predating the flag must keep the old behaviour
     assert not model_config_from_checkpoint({"config": {}}).value_simplex
     assert not model_config_from_checkpoint({}).value_simplex
+
+
+def test_a_five_seat_head_trains_on_four_player_tables_as_the_four_seat_head_did() -> None:
+    cfg = {"hidden": 64, "embed": 32, "move_hidden": 32, "dropout": 0.0, "value_simplex": True}
+    four, five = _net(**cfg, seats=LEGACY_SEATS), _net(**cfg)
+    wide = five.state_dict()
+    for key, tensor in four.state_dict().items():
+        if wide[key].shape == tensor.shape:
+            wide[key] = tensor
+        else:  # value_head.2: the fifth output row is new
+            wide[key][: len(tensor)] = tensor
+    five.load_state_dict(wide)
+    torch.manual_seed(2)
+    n, k = 6, 5
+    batch = four_seats({
+        "hex_planes": torch.rand(n, 113, HEX_FEAT_DIM), "globals": torch.rand(n, GLOBAL_DIM),
+        "faction": torch.randint(0, 14, (n,)),
+        "candidates": torch.randint(0, 7, (n, k, MOVE_FIELDS)),
+        "cand_mask": torch.ones(n, k, dtype=torch.bool), "chosen": torch.randint(0, k, (n,)),
+        "weight": torch.ones(n), "value": torch.softmax(torch.randn(n, 4), dim=-1),
+    })
+    opts = [torch.optim.AdamW(net.parameters(), lr=1e-2) for net in (four, five)]
+    for _ in range(4):
+        losses = []
+        for net, opt in zip((four, five), opts, strict=True):
+            total = _losses(net.train(), batch, value_weight=0.5, rank_weight=1.0)[0]
+            opt.zero_grad()
+            total.backward()
+            opt.step()
+            losses.append(total.detach())
+        assert torch.equal(*losses)
+    inputs = [batch[key] for key in ("hex_planes", "globals", "faction", "candidates", "cand_mask")]
+    with torch.no_grad():
+        v4, v5 = four.eval()(*inputs)[1], five.eval()(*inputs)[1]
+    assert torch.equal(v4, v5[:, :4]) and (v5[:, 4] == 0).all()
