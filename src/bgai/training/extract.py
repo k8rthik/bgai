@@ -8,6 +8,10 @@ and color-alias differences make ``ParsedCommand`` equality unusable;
 carry no choice and are skipped silently; a replayed command that fails
 to match any candidate is counted in ``skipped`` (a soundness signal --
 the corpus containment sweep predicts 0).
+
+Per-seat targets are mover-relative with one row per seat slot
+(``encode_state.MAX_SEATS``), zero past the table's seats; the record's
+``globals`` seat mask says which rows hold a seat.
 """
 
 from __future__ import annotations
@@ -26,11 +30,12 @@ from bgai.data.ledger_parser import ParsedCommand
 from bgai.engine.tm.legal import legal_moves_for
 from bgai.engine.tm.legal_match import match_index
 from bgai.engine.tm.replay import replay_game
+from bgai.engine.tm.setup import load_setup
 from bgai.engine.tm.state import GameState
 from bgai.training.encode_move import encode_move
-from bgai.training.encode_state import encode_state
+from bgai.training.encode_state import encode_state, pad_seats
 from bgai.training.provenance import GameProvenance
-from bgai.training.vocab import FACTION_INDEX
+from bgai.training.vocab import FACTION_INDEX, hex_rows
 from bgai.training.vp_to_come import VpLedger, VpSnapshot
 
 
@@ -40,15 +45,15 @@ class DecisionRecord:
     globals: np.ndarray  # (GLOBAL_DIM,) int16
     candidates: np.ndarray  # (n_cand, MOVE_FIELDS) int16, canonical order
     chosen: int
-    final_vps: np.ndarray  # (4,) int16, mover-relative seat order
+    final_vps: np.ndarray  # (MAX_SEATS,) int16, mover-relative seat slots
     season: int  # league season, or provenance.NO_SEASON
     division: int  # league division, or provenance.NO_SEASON
     period: int  # months since year 0 -- defined for every game
     weight: float  # table-quality sample weight
     mover_faction_id: int
     mover_mu: float  # the moving player's TrueSkill mu, NaN when unrated
-    vp_to_come: np.ndarray  # (4, 3) int16, mover-relative seats x vp_to_come.SOURCES
-    final_towns: np.ndarray  # (4,) int8, mover-relative town count at game end
+    vp_to_come: np.ndarray  # (MAX_SEATS, 3) int16, seat slots x vp_to_come.SOURCES
+    final_towns: np.ndarray  # (MAX_SEATS,) int8, town count per seat slot at game end
 
 
 def _final_vps_by_faction(game_id: str, meta_df: pl.DataFrame) -> dict[str, int]:
@@ -72,7 +77,11 @@ def extract_game(
     ``provenance`` is supplied by the caller rather than parsed out of
     ``game_id``: population ids carry no season or division, and inferring
     one would mean training on a fabricated weight.
+
+    Raises ``vocab.UnsupportedBoard`` before replaying a game on a map the
+    encoder has no rows for.
     """
+    hex_rows(load_setup(game_id).board)
     if meta_df is None:
         meta_df = pl.read_parquet("data/datasets/games_meta.parquet")
     vps = _final_vps_by_faction(game_id, meta_df)
@@ -119,8 +128,8 @@ class PendingRecord:
         when the ``vp_to_come`` invariant fails."""
         return DecisionRecord(
             **self.fields,
-            vp_to_come=ledger.targets(self.snapshot, self.order, dict(final_vp)),
-            final_towns=np.array([ledger.towns[f] for f in self.order], dtype=np.int8),
+            vp_to_come=pad_seats(ledger.targets(self.snapshot, self.order, dict(final_vp))),
+            final_towns=pad_seats(np.array([ledger.towns[f] for f in self.order], dtype=np.int8)),
         )
 
 
@@ -145,7 +154,7 @@ def pending_record(
         globals=enc.globals,
         candidates=np.stack([encode_move(c, state, faction) for c in candidates]),
         chosen=chosen,
-        final_vps=np.array([final_vp[f] for f in order], dtype=np.int16),
+        final_vps=pad_seats(np.array([final_vp[f] for f in order], dtype=np.int16)),
         season=provenance.season,
         division=provenance.division,
         period=provenance.period,

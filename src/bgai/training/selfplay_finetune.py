@@ -20,6 +20,7 @@ import torch
 
 from bgai.training.checkpoint_io import load_checkpoint
 from bgai.training.encode_move import MOVE_FIELDS
+from bgai.training.encode_state import present_seats
 from bgai.training.model import ModelConfig, PolicyValueNet, model_config_from_checkpoint
 from bgai.training.selfplay import SelfPlayRecord, regularized_loss
 from bgai.training.vocab import ENCODING_VERSION
@@ -138,6 +139,9 @@ def collate(records: list[SelfPlayRecord], device: torch.device) -> dict[str, to
         "visits": visits.to(device),
         "value": torch.stack(
             [torch.from_numpy(np.asarray(r.final_shares, dtype=np.float32)) for r in records]
+        ).to(device),
+        "seat_mask": torch.from_numpy(
+            present_seats(np.stack([r.globals for r in records]))
         ).to(device),
         **(
             {

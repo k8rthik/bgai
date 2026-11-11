@@ -31,15 +31,17 @@ def require_checkpoint_encoding(version: object) -> None:
     if not isinstance(version, int) or not 1 <= version <= ENCODING_VERSION:
         raise ValueError(f"checkpoint encoding v{version} not loadable by code v{ENCODING_VERSION}")
 
-SHARD_FORMAT = 4
+SHARD_FORMAT = 5
 """Shard *field layout*, versioned separately from the encoders. v2 added
 per-record ``period``/``weight`` so population games -- which carry no
 league season or division -- can be split and weighted. v3 added
 per-record ``mover_mu``, the moving player's TrueSkill mean, so training
 can keep strong players' decisions only. v4 added per-record
 ``vp_to_come`` (rest-of-game VP by source, ``training.vp_to_come``) and
-``final_towns``, the auxiliary-head targets. The loader refuses older shards
-rather than guessing the missing fields."""
+``final_towns``, the auxiliary-head targets. v5 gives ``final_vps``,
+``final_towns`` and ``vp_to_come`` one row per seat slot
+(``encode_state.MAX_SEATS``), zero past the table's seats. The loader
+refuses older shards rather than guessing the missing fields."""
 
 HEXES: tuple[str, ...] = tuple(sorted(base_board().hexes))
 """The original map's hex keys, sorted: hex-plane row ``i`` is the board

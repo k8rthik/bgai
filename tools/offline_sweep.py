@@ -27,7 +27,7 @@ import torch
 from torch.utils.data import DataLoader
 
 from bgai.training.dataset import ImitationDataset, collate
-from bgai.training.model import PolicyValueNet, model_config_from_checkpoint
+from bgai.training.model import PolicyValueNet, model_config_from_checkpoint, seat_targets
 from bgai.training.rank_loss import ordering_stats
 from bgai.training.selfplay import SelfPlayRecord  # noqa: F401 -- unpickling
 from bgai.training.selfplay_train import SelfPlayTrainConfig, fine_tune
@@ -46,7 +46,7 @@ def held_out_ordering(net: PolicyValueNet, max_batches: int = 60) -> dict[str, f
                 batch["hex_planes"], batch["globals"], batch["faction"],
                 batch["candidates"], batch["cand_mask"],
             )
-            stats = ordering_stats(value, batch["value"])
+            stats = ordering_stats(value, *seat_targets(batch, value.shape[-1]))
             for k in totals:
                 totals[k] += stats[k]
     return {

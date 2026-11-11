@@ -11,6 +11,7 @@ import torch
 from bgai.agents.mcts import MCTSAgent
 from bgai.arena.driver import decision, new_game
 from bgai.arena.setups import sample_setup
+from bgai.training.encode_state import MAX_SEATS
 from bgai.training.model import ModelConfig, PolicyValueNet
 
 
@@ -89,7 +90,7 @@ def test_server_round_trip_over_processes(tmp_path) -> None:
                 rng.integers(0, 7, (n, width, 12)).astype(np.int64),
                 np.ones((n, width), dtype=bool),
             )
-            assert priors.shape == (n, width) and values.shape == (n, 4)
+            assert priors.shape == (n, width) and values.shape == (n, MAX_SEATS)
             np.testing.assert_allclose(priors.sum(axis=1), 1.0, rtol=1e-4)
     finally:
         stop.set()

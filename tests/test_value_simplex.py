@@ -13,21 +13,33 @@ the ordering the ranking loss buys.
 
 from __future__ import annotations
 
+import pytest
 import torch
 
-from bgai.training.encode_state import GLOBAL_DIM, HEX_FEAT_DIM
+from bgai.training.encode_state import (
+    GLOBAL_DIM,
+    HEX_FEAT_DIM,
+    LEGACY_SEATS,
+    MAX_SEATS,
+    PLAYER_COUNTS,
+    SEAT_MASK,
+)
 from bgai.training.model import ModelConfig, PolicyValueNet
 
 
 def _net(**kw) -> PolicyValueNet:
-    return PolicyValueNet(ModelConfig(**kw))
+    torch.manual_seed(0)
+    return PolicyValueNet(ModelConfig(**kw)).eval()
 
 
-def _forward(net):
+def _forward(net, seats: int = 4):
     b = 3
+    globals_ = torch.rand(b, GLOBAL_DIM, generator=torch.Generator().manual_seed(1))
+    globals_[:, SEAT_MASK : SEAT_MASK + MAX_SEATS] = 0.0
+    globals_[:, SEAT_MASK : SEAT_MASK + seats] = 1.0
     return net(
         torch.zeros(b, 113, HEX_FEAT_DIM),
-        torch.zeros(b, GLOBAL_DIM),
+        globals_,
         torch.zeros(b, dtype=torch.long),
         torch.zeros(b, 5, 12, dtype=torch.long),
         torch.ones(b, 5, dtype=torch.bool),
@@ -43,6 +55,26 @@ def test_simplex_head_sums_to_one_and_is_nonnegative() -> None:
 def test_default_stays_unconstrained_for_existing_checkpoints() -> None:
     v = _forward(_net())
     assert not torch.allclose(v.sum(dim=-1), torch.ones(v.shape[0]), atol=1e-3)
+
+
+@pytest.mark.parametrize("seats", PLAYER_COUNTS)
+def test_simplex_head_sums_to_one_over_the_seats_present(seats: int) -> None:
+    v = _forward(_net(value_simplex=True), seats)
+    assert v.shape == (3, MAX_SEATS)
+    torch.testing.assert_close(v[:, :seats].sum(-1), torch.ones(3))
+    assert (v[:, :seats] > 0).all() and (v[:, seats:] == 0).all()
+
+
+@pytest.mark.parametrize("seats", PLAYER_COUNTS)
+def test_unconstrained_head_zeroes_the_empty_slots(seats: int) -> None:
+    v = _forward(_net(), seats)
+    assert (v[:, seats:] == 0).all() and (v[:, :seats] != 0).all()
+
+
+def test_legacy_head_has_four_unmasked_outputs() -> None:
+    v = _forward(_net(seats=LEGACY_SEATS, value_simplex=True), seats=2)
+    assert v.shape == (3, LEGACY_SEATS) and (v > 0).all()
+    torch.testing.assert_close(v.sum(-1), torch.ones(3))
 
 
 def test_softmax_preserves_ordering() -> None:

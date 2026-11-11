@@ -12,6 +12,7 @@ from bgai.engine.tm.replay import replay_game
 from bgai.engine.tm.tiles import TOWN_TILES
 from bgai.engine.tm.towns import town_tile_vp
 from bgai.engine.tm.vp_sources import score_tile_vp, town_vp
+from bgai.training.encode_state import MAX_SEATS
 from bgai.training.provenance import GameProvenance
 from bgai.training.vp_to_come import VpLedger
 
@@ -120,9 +121,10 @@ def test_extracted_records_carry_mover_relative_targets(dfs) -> None:
     records, _ = extract_game(GAME, moves_df, deltas_df, meta, provenance=prov)
     final = _final(meta, GAME)
     first = records[0]
-    assert first.vp_to_come.shape == (4, 3) and first.vp_to_come.dtype == np.int16
-    assert list(first.vp_to_come[:, 2]) == list(first.final_vps - 20)
-    assert sorted(first.final_vps.tolist()) == sorted(final.values())
+    assert first.vp_to_come.shape == (MAX_SEATS, 3) and first.vp_to_come.dtype == np.int16
+    assert list(first.vp_to_come[:4, 2]) == list(first.final_vps[:4] - 20)
+    assert sorted(first.final_vps[:4].tolist()) == sorted(final.values())
+    assert not first.vp_to_come[4:].any() and first.final_vps[4] == 0
     assert all((r.vp_to_come >= 0).all() for r in records)
     # rest-of-game totals only shrink as the game goes on (the last record is
     # before the final scoring, which still pays out)

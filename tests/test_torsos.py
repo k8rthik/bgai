@@ -12,7 +12,7 @@ import torch
 
 from bgai.engine.tm.board import base_board
 from bgai.training.encode_move import MOVE_FIELDS
-from bgai.training.encode_state import GLOBAL_DIM, HEX_FEAT_DIM
+from bgai.training.encode_state import GLOBAL_DIM, HEX_FEAT_DIM, MAX_SEATS
 from bgai.training.model import ModelConfig, PolicyValueNet, model_config_from_checkpoint
 from bgai.training.torsos import TORSOS, HexSummary, hex_adjacency
 from bgai.training.vocab import (
@@ -54,7 +54,7 @@ def test_every_torso_produces_policy_and_simplex_value(name: str) -> None:
     net = PolicyValueNet(VARIANTS[name]).eval()
     logits, value = net(*_batch())
     assert logits.shape == (3, 5) and torch.isinf(logits[0, -1])
-    assert value.shape == (3, 4)
+    assert value.shape == (3, MAX_SEATS)
     torch.testing.assert_close(value.sum(-1), torch.ones(3))
 
 

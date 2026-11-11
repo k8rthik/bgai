@@ -240,11 +240,11 @@ _PHASE_INDEX = {p: i for i, p in enumerate(_PHASES)}
 MAX_SEATS = 5
 """Seat slots per section from v6: tables of 2 to 5 players."""
 PLAYER_COUNTS: tuple[int, ...] = (2, 3, 4, 5)
-_LEGACY_SEATS = 4
+LEGACY_SEATS = 4
 """Slots every section held in place through v5; v6 appends the fifth."""
 
 HEX_OWNER_OFFSET = len(COLORS) + 1 + len(BUILDINGS)  # 7 + 1 + 5 = 13
-HEX_FEAT_DIM_V5 = HEX_OWNER_OFFSET + _LEGACY_SEATS  # 17
+HEX_FEAT_DIM_V5 = HEX_OWNER_OFFSET + LEGACY_SEATS  # 17
 """Hex row width through v5. A net trained at it reads the leading
 ``HEX_FEAT_DIM_V5`` columns of every later row (``ModelConfig.hex_feat_dim``)."""
 HEX_FEAT_DIM = HEX_OWNER_OFFSET + MAX_SEATS  # 18
@@ -267,7 +267,7 @@ _FAV_OFFSET = _BON_OFFSET + len(_BON_IDS)
 _TOWNS_OFFSET = _FAV_OFFSET + len(_FAV_IDS)
 SEAT_BLOCK = _TOWNS_OFFSET + 1  # 57
 
-_CTX_ROUND = _LEGACY_SEATS * SEAT_BLOCK
+_CTX_ROUND = LEGACY_SEATS * SEAT_BLOCK
 _CTX_PHASE = _CTX_ROUND + 7
 _CTX_SCORE = _CTX_PHASE + len(_PHASES)
 _SCORE_TILE_DIM = len(CULTS4) + 1 + 1  # cult one-hot + CULT_P flag folded + req
@@ -289,7 +289,7 @@ _ECON_TARGETS = _ECON_SUPPLY + len(BUILDINGS)
 ECON_SEAT_BLOCK = _ECON_TARGETS + _MAX_SPADES + 1  # 17
 
 _ECON_BASE = GLOBAL_DIM_V1
-_CTX_TOWN_POOL = _ECON_BASE + _LEGACY_SEATS * ECON_SEAT_BLOCK
+_CTX_TOWN_POOL = _ECON_BASE + LEGACY_SEATS * ECON_SEAT_BLOCK
 _CTX_FAVOR_POOL = _CTX_TOWN_POOL + len(_TOWN_IDS)
 GLOBAL_DIM_V2 = _CTX_FAVOR_POOL + len(_FAV_IDS)
 """Width of the v2 globals vector (v1 plus the economy block)."""
@@ -301,7 +301,7 @@ _SCORE_CONTACT = _SCORE_CULT_STEPS + len(CULTS4)
 SCORE_SEAT_BLOCK = _SCORE_CONTACT + 3  # 15
 
 _SCORE_BASE = GLOBAL_DIM_V2
-_CTX_SCORE_IDS = _SCORE_BASE + _LEGACY_SEATS * SCORE_SEAT_BLOCK
+_CTX_SCORE_IDS = _SCORE_BASE + LEGACY_SEATS * SCORE_SEAT_BLOCK
 GLOBAL_DIM_V3 = _CTX_SCORE_IDS + 6 * len(SCORE_TILES)
 """Width of the v3 globals vector (v2 plus the scoring block)."""
 
@@ -327,7 +327,7 @@ _TILE_REWARDS = ("C", "W", "P", "PW", "SPADE")
 PLAN_TILE_DIM = len(_TILE_EVENTS) + len(_TILE_CULTS) + 1 + len(_TILE_REWARDS)  # 17
 
 _PLAN_BASE = GLOBAL_DIM_V3
-_CTX_PLAN_TILES = _PLAN_BASE + _LEGACY_SEATS * PLAN_SEAT_BLOCK
+_CTX_PLAN_TILES = _PLAN_BASE + LEGACY_SEATS * PLAN_SEAT_BLOCK
 _CTX_ROUNDS_LEFT = _CTX_PLAN_TILES + 2 * PLAN_TILE_DIM
 GLOBAL_DIM_V4 = _CTX_ROUNDS_LEFT + 1
 """Width of the v4 globals vector (v3 plus the plan block)."""
@@ -342,7 +342,7 @@ RIVAL_SEAT_BLOCK = _RIVAL_THREAT + 1  # 9
 
 _ACT_IDS: tuple[str, ...] = tuple(sorted(POWER_ACTIONS))
 _RIVAL_BASE = GLOBAL_DIM_V4
-_CTX_BON_COINS = _RIVAL_BASE + _LEGACY_SEATS * RIVAL_SEAT_BLOCK
+_CTX_BON_COINS = _RIVAL_BASE + LEGACY_SEATS * RIVAL_SEAT_BLOCK
 _CTX_ACT_CONTEST = _CTX_BON_COINS + len(_BON_IDS)
 GLOBAL_DIM_V5 = _CTX_ACT_CONTEST + len(_ACT_IDS)
 """Width of the v5 globals vector (v4 plus the rivals block)."""
@@ -372,7 +372,7 @@ class SeatSection(NamedTuple):
 
 
 def _section(first: int, width: int, fifth: int) -> SeatSection:
-    return SeatSection(width, (*range(first, first + _LEGACY_SEATS * width, width), fifth))
+    return SeatSection(width, (*range(first, first + LEGACY_SEATS * width, width), fifth))
 
 
 SEAT_SECTIONS: dict[str, SeatSection] = {
@@ -796,9 +796,9 @@ def clear_caches() -> None:
 def _in_place(rows: Sequence[Sequence[int]], width: int) -> list[int]:
     """Slots 0-3 of a section, flat, with absent seats' blocks as zeros."""
     values: list[int] = []
-    for row in rows[:_LEGACY_SEATS]:
+    for row in rows[:LEGACY_SEATS]:
         values += row
-    return values + [0] * (width * max(0, _LEGACY_SEATS - len(rows)))
+    return values + [0] * (width * max(0, LEGACY_SEATS - len(rows)))
 
 
 def _pools(state: GameState) -> list[int]:
@@ -1021,8 +1021,8 @@ def encode_state(state: GameState, faction: str) -> StateEncoding:
     rivals, rival_context = _rivals(state, order)
     g[_RIVAL_BASE:GLOBAL_DIM_V5] = _in_place(rivals, RIVAL_SEAT_BLOCK) + rival_context
 
-    if len(order) > _LEGACY_SEATS:
-        fifth = _LEGACY_SEATS
+    if len(order) > LEGACY_SEATS:
+        fifth = LEGACY_SEATS
         g[_FIFTH_ECON:_FIFTH_PLAN] = np.clip(
             [*economy[fifth], *scoring[fifth]], _INT16.min, _INT16.max
         )

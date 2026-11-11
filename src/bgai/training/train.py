@@ -9,9 +9,10 @@ checkpoint/resume so a run can move between the local box and a SLURM
 node without code changes.
 
 Loss = division-weighted cross-entropy over the legal candidates (the
-policy) + MSE on the 4-seat final-VP-share vector (the value), the
+policy) + MSE on the per-seat final-VP-share vector (the value), the
 latter scaled by ``value_weight``, + (``aux_weight`` > 0) MSE on the aux
-head's final-economy and rest-of-game VP-by-source targets.
+head's final-economy and rest-of-game VP-by-source targets. Value and aux
+terms average over the seats present at each record's table.
 """
 
 from __future__ import annotations
@@ -27,7 +28,14 @@ import torch
 from torch.utils.data import DataLoader
 
 from bgai.training.dataset import ImitationDataset, collate
-from bgai.training.model import ModelConfig, PolicyValueNet, model_config_from_checkpoint
+from bgai.training.model import (
+    ModelConfig,
+    PolicyValueNet,
+    aux_mse,
+    masked_mse,
+    model_config_from_checkpoint,
+    seat_targets,
+)
 from bgai.training.rank_loss import ordering_stats, pairwise_rank_loss
 from bgai.training.sampler import ShardBlockSampler
 from bgai.training.vocab import ENCODING_VERSION, require_checkpoint_encoding
@@ -146,18 +154,23 @@ def _losses(
     )
     if net.cfg.aux_head:
         logits, value, aux = net.forward_with_aux(*inputs)
-        # an 8-wide (self-play) head matches the targets' leading block
-        aux_loss = torch.nn.functional.mse_loss(aux, batch["aux"][..., : aux.shape[-1]])
     else:
         logits, value = net(*inputs)
-        aux_loss = torch.zeros((), device=value.device)
+        aux = None
+    target, present = seat_targets(batch, value.shape[-1])
+    # a final-economy-only (self-play) head matches the targets' leading blocks
+    aux_loss = (
+        aux_mse(aux, batch["aux"], present)
+        if aux is not None
+        else torch.zeros((), device=value.device)
+    )
     per_sample = torch.nn.functional.cross_entropy(logits, batch["chosen"], reduction="none")
     weights = batch["weight"]
     policy_loss = (per_sample * weights).sum() / weights.sum().clamp(min=1e-6)
-    value_loss = torch.nn.functional.mse_loss(value, batch["value"])
+    value_loss = masked_mse(value, target, present)
     total = policy_loss + value_weight * value_loss
     if rank_weight:
-        total = total + rank_weight * pairwise_rank_loss(value, batch["value"])
+        total = total + rank_weight * pairwise_rank_loss(value, target, seat_mask=present)
     if aux_weight:
         total = total + aux_weight * aux_loss
     return total, policy_loss, value_loss, logits, aux_loss
@@ -196,7 +209,7 @@ def evaluate(
             batch["hex_planes"], batch["globals"], batch["faction"],
             batch["candidates"], batch["cand_mask"],
         )
-        stats = ordering_stats(value, batch["value"])
+        stats = ordering_stats(value, *seat_targets(batch, value.shape[-1]))
         winner += stats["winner_correct"]
         pairs_ok += stats["pairs_correct"]
         pairs_tot += stats["pairs_total"]

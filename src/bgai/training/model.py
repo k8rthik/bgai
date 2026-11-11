@@ -7,12 +7,15 @@ candidate is their dot product. Masked positions get -inf before the
 softmax, so the policy is defined over exactly the moves the engine
 offered -- legality is structural, never learned.
 
-The value head predicts each of the 4 mover-relative seats' share of the
-table's final VP (master plan: 4-player value vector, not a scalar).
+The value head predicts each mover-relative seat's share of the table's
+final VP (master plan: a value vector, not a scalar): ``ModelConfig.seats``
+outputs, the slots the state's seat mask leaves empty masked out.
 
 The optional aux head (``ModelConfig.aux_head``) trains the torso on
-economy scale; its output layout is ``AUX_FINAL_DIM`` final-economy
-outputs, then (``aux_vp_to_come``) the rest-of-game VP-by-source block.
+economy scale. Its outputs are blocks of one output per seat slot:
+``AUX_FINAL_BLOCKS`` final-economy blocks, then (``aux_vp_to_come``) one
+rest-of-game VP block per ``vp_to_come.SOURCES``. Aux targets are kept as
+(blocks, ``MAX_SEATS``) arrays and cut to a head's blocks and seats.
 """
 
 from __future__ import annotations
@@ -29,9 +32,13 @@ from bgai.training.encode_state import (
     GLOBAL_DIM_V1,
     HEX_FEAT_DIM,
     HEX_FEAT_DIM_V5,
+    LEGACY_SEATS,
+    MAX_SEATS,
+    SEAT_MASK,
 )
 from bgai.training.torsos import build_torso, mlp_torso
 from bgai.training.vocab import FACTION_NAMES, HEXES
+from bgai.training.vp_to_come import SOURCES
 
 # Every move field's id space (max id + 1); fields share one embedding
 # table with per-field offsets, so a "loc" id can never collide with a
@@ -39,17 +46,49 @@ from bgai.training.vocab import FACTION_NAMES, HEXES
 _FIELD_SIZES = (32, 128, 128, 8, 64, 8, 16, 8, 8, 8, 32, 32)
 assert len(_FIELD_SIZES) == MOVE_FIELDS
 
-AUX_FINAL_DIM = 8
-"""Aux outputs every aux head has: 4 seats x final VP / 150, then 4 seats x
-final town count / 3 (mover-relative). ``MCTSAgent.vp_weight`` reads [:4]."""
-AUX_DIM_WITH_TO_COME = AUX_FINAL_DIM + 4 * 3
-"""``aux_vp_to_come`` adds 3 blocks of 4 seats: score-tile, town, total VP to come."""
+AUX_FINAL_BLOCKS = 2
+"""Aux blocks every aux head has, one output per seat slot each: final VP /
+150, then final town count / 3 (mover-relative). ``MCTSAgent.vp_weight``
+reads the first."""
+AUX_BLOCKS = AUX_FINAL_BLOCKS + len(SOURCES)
+"""``aux_vp_to_come`` adds a block per source: score-tile, town, total VP to come."""
 
 
 def final_economy_target(vps: np.ndarray, towns: np.ndarray) -> np.ndarray:
-    """The first ``AUX_FINAL_DIM`` aux targets from mover-relative final VP
-    and town counts."""
-    return np.concatenate([vps / 150.0, towns / 3.0]).astype(np.float32)
+    """The ``AUX_FINAL_BLOCKS`` aux target rows, (2, seats), from
+    mover-relative final VP and town counts."""
+    return np.stack([vps / 150.0, towns / 3.0]).astype(np.float32)
+
+
+def seat_targets(
+    batch: dict[str, torch.Tensor], seats: int
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """(value target, present-seat mask) for a head of ``seats`` outputs.
+
+    Batches carry ``MAX_SEATS`` slots, zero past the table's seats. A
+    ``LEGACY_SEATS`` head reads the first four, which hold every seat of a
+    4-player table."""
+    return batch["value"][..., :seats], batch["seat_mask"][..., :seats]
+
+
+def masked_mse(
+    predicted: torch.Tensor, target: torch.Tensor, present: torch.Tensor
+) -> torch.Tensor:
+    """Mean squared error over the present seats' entries (``present``
+    broadcasts against ``predicted``), so a 4-player batch scores the same
+    under a 4- or a 5-output head."""
+    weight = present.to(predicted.dtype).expand_as(predicted)
+    return ((predicted - target) ** 2 * weight).sum() / weight.sum().clamp(min=1.0)
+
+
+def aux_mse(aux: torch.Tensor, target: torch.Tensor, present: torch.Tensor) -> torch.Tensor:
+    """``masked_mse`` of aux outputs (B, blocks x seats) against block
+    targets (B, target blocks, ``MAX_SEATS``), over the leading blocks both
+    have: self-play targets only the final-economy blocks, imitation all."""
+    seats = present.shape[-1]
+    head = aux.unflatten(-1, (-1, seats))
+    blocks = min(head.shape[1], target.shape[1])
+    return masked_mse(head[:, :blocks], target[:, :blocks, :seats], present[:, None, :])
 
 
 @dataclass(frozen=True)
@@ -70,13 +109,13 @@ class ModelConfig:
     is that blindness. Only training reads this head; ``forward`` and
     every search/checkpoint consumer are untouched."""
     aux_vp_to_come: bool = False
-    """Widen the aux head from ``AUX_FINAL_DIM`` to ``AUX_DIM_WITH_TO_COME``
-    outputs: after the 8 final-economy outputs, per seat the rest-of-game
-    VP from round scoring tiles, from town tiles, and in total
-    (``vp_to_come.SOURCES`` / ``VP_TO_COME_SCALE``). Only imitation data
-    carries those targets (the corpus replay attributes VP by source;
-    self-play games do not), so self-play trains the first 8 outputs and
-    imitation trains all 20. Needs ``aux_head``."""
+    """Widen the aux head from ``AUX_FINAL_BLOCKS`` to ``AUX_BLOCKS`` blocks:
+    after the final-economy blocks, per seat the rest-of-game VP from round
+    scoring tiles, from town tiles, and in total (``vp_to_come.SOURCES`` /
+    ``VP_TO_COME_SCALE``). Only imitation data carries those targets (the
+    corpus replay attributes VP by source; self-play games do not), so
+    self-play trains the first two blocks and imitation trains all five.
+    Needs ``aux_head``."""
     torso: str = "mlp"
     """State torso (``torsos.TORSOS``). ``mlp`` is the original; the others
     are the 2026-10 architecture sweep's candidates."""
@@ -118,6 +157,16 @@ class ModelConfig:
     net trained on 17-column rows reads their prefix, the way ``global_dim``
     reads the globals'. Every torso honours it. A checkpoint saved before
     this field existed restores as ``HEX_FEAT_DIM_V5``."""
+    seats: int = MAX_SEATS
+    """Value outputs, one per mover-relative seat slot, and the width of
+    each aux block.
+
+    ``MAX_SEATS`` (encoding v6 on) reads the seat mask from the globals and
+    gives the empty slots nothing: a softmax over the present seats with
+    ``value_simplex``, zeros without. ``LEGACY_SEATS`` is the unmasked
+    4-output head of every pre-v6 checkpoint, which plays 4-player tables.
+    A checkpoint saved before this field existed restores as
+    ``LEGACY_SEATS``."""
 
 
 class PolicyValueNet(nn.Module):
@@ -131,6 +180,8 @@ class PolicyValueNet(nn.Module):
             raise ValueError(
                 f"hex_feat_dim {c.hex_feat_dim} outside {HEX_FEAT_DIM_V5}..{HEX_FEAT_DIM}"
             )
+        if c.seats not in (LEGACY_SEATS, MAX_SEATS):
+            raise ValueError(f"seats {c.seats} is neither {LEGACY_SEATS} nor {MAX_SEATS}")
         state_dim = len(HEXES) * c.hex_feat_dim + c.global_dim + c.faction_embed
 
         self.faction_embed = nn.Embedding(len(FACTION_NAMES), c.faction_embed)
@@ -151,12 +202,12 @@ class PolicyValueNet(nn.Module):
             nn.Linear(c.move_hidden, c.embed),
         )
         self.value_head = nn.Sequential(
-            nn.Linear(c.embed, c.move_hidden), nn.SiLU(), nn.Linear(c.move_hidden, 4)
+            nn.Linear(c.embed, c.move_hidden), nn.SiLU(), nn.Linear(c.move_hidden, c.seats)
         )
         if c.aux_vp_to_come and not c.aux_head:
             raise ValueError("aux_vp_to_come needs aux_head")
         if c.aux_head:
-            aux_dim = AUX_DIM_WITH_TO_COME if c.aux_vp_to_come else AUX_FINAL_DIM
+            aux_dim = (AUX_BLOCKS if c.aux_vp_to_come else AUX_FINAL_BLOCKS) * c.seats
             self.aux_head = nn.Sequential(
                 nn.Linear(c.embed, c.move_hidden), nn.SiLU(), nn.Linear(c.move_hidden, aux_dim)
             )
@@ -192,10 +243,16 @@ class PolicyValueNet(nn.Module):
         moves = self.move_embedding(candidates)
         logits = torch.einsum("be,bce->bc", state, moves) * self.logit_scale
         logits = logits.masked_fill(~cand_mask, float("-inf"))
+        return logits, self._value(state, globals_)
+
+    def _value(self, state: torch.Tensor, globals_: torch.Tensor) -> torch.Tensor:
         value = self.value_head(state)
-        if self.cfg.value_simplex:
-            value = value.softmax(dim=-1)
-        return logits, value
+        if self.cfg.seats == MAX_SEATS:
+            present = globals_[..., SEAT_MASK : SEAT_MASK + MAX_SEATS] > 0
+            if self.cfg.value_simplex:
+                return value.masked_fill(~present, float("-inf")).softmax(dim=-1)
+            return value.masked_fill(~present, 0.0)
+        return value.softmax(dim=-1) if self.cfg.value_simplex else value
 
     def forward_with_aux(
         self,
@@ -211,11 +268,8 @@ class PolicyValueNet(nn.Module):
         moves = self.move_embedding(candidates)
         logits = torch.einsum("be,bce->bc", state, moves) * self.logit_scale
         logits = logits.masked_fill(~cand_mask, float("-inf"))
-        value = self.value_head(state)
-        if self.cfg.value_simplex:
-            value = value.softmax(dim=-1)
         aux = self.aux_head(state) if self.cfg.aux_head else None
-        return logits, value, aux
+        return logits, self._value(state, globals_), aux
 
 
 def model_config_from_checkpoint(checkpoint: dict) -> ModelConfig:
@@ -231,7 +285,8 @@ def model_config_from_checkpoint(checkpoint: dict) -> ModelConfig:
 
     A checkpoint whose stored config has no ``global_dim`` predates
     encoding v2 and was trained on the v1 globals width; one with no
-    ``hex_feat_dim`` predates v6 and was trained on 17-column hex rows.
+    ``hex_feat_dim`` or ``seats`` predates v6 and was trained on 17-column
+    hex rows with a 4-seat head.
     """
     stored = (checkpoint or {}).get("config") or {}
     arch = stored.get("model_config") or {}
@@ -242,6 +297,7 @@ def model_config_from_checkpoint(checkpoint: dict) -> ModelConfig:
         **{
             "global_dim": GLOBAL_DIM_V1,
             "hex_feat_dim": HEX_FEAT_DIM_V5,
+            "seats": LEGACY_SEATS,
             **known,
             "value_simplex": bool(stored.get("value_simplex", known.get("value_simplex", False))),
             "aux_head": bool(stored.get("aux_head", known.get("aux_head", False))),
