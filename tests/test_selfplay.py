@@ -12,12 +12,20 @@ import random
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 from selfplay_helpers import four_seats
 
 from bgai.agents.mcts import MCTSAgent
 from bgai.arena.setups import sample_setup
 from bgai.training.encode_move import MOVE_FIELDS
-from bgai.training.encode_state import GLOBAL_DIM, HEX_FEAT_DIM, MAX_SEATS
+from bgai.training.encode_state import (
+    GLOBAL_DIM,
+    GLOBAL_DIM_V1,
+    HEX_FEAT_DIM,
+    HEX_FEAT_DIM_V5,
+    LEGACY_SEATS,
+    MAX_SEATS,
+)
 from bgai.training.model import AUX_FINAL_BLOCKS, ModelConfig, PolicyValueNet
 from bgai.training.selfplay import SelfPlayConfig, play_game, regularized_loss
 
@@ -311,6 +319,39 @@ def test_aux_loss_reported_when_head_enabled() -> None:
         p.grad is not None and torch.isfinite(p.grad).all()
         for p in net.aux_head.parameters()
     )
+
+
+def test_a_pre_v6_net_fine_tunes_on_the_first_four_seat_slots() -> None:
+    # the champion lineage is v1-width with a 4-seat head; v6 records carry
+    # five slots, and its losses must be the plain MSEs it trained on before
+    legacy = ModelConfig(
+        hidden=64, embed=32, move_hidden=32, dropout=0.0, aux_head=True, value_simplex=True,
+        global_dim=GLOBAL_DIM_V1, hex_feat_dim=HEX_FEAT_DIM_V5, seats=LEGACY_SEATS,
+    )
+    torch.manual_seed(0)
+    net, frozen = PolicyValueNet(legacy).eval(), PolicyValueNet(legacy).eval()
+    n, n_cand = 3, 4
+    batch = four_seats({
+        "hex_planes": torch.randn(n, 113, HEX_FEAT_DIM),
+        "globals": torch.randn(n, GLOBAL_DIM),
+        "faction": torch.randint(0, 14, (n,)),
+        "candidates": torch.randint(0, 7, (n, n_cand, MOVE_FIELDS)),
+        "cand_mask": torch.ones((n, n_cand), dtype=torch.bool),
+        "value": torch.softmax(torch.randn(n, 4), dim=-1),
+        "visits": torch.rand(n, n_cand) + 0.1,
+        "aux_target": torch.rand(n, 8),
+    })
+    _, parts = regularized_loss(net, frozen, batch, lambda_kl=1.0)
+    with torch.no_grad():
+        _, value, aux = net.forward_with_aux(
+            batch["hex_planes"], batch["globals"], batch["faction"],
+            batch["candidates"], batch["cand_mask"],
+        )
+    assert value.shape == (n, LEGACY_SEATS) and aux.shape == (n, AUX_FINAL_BLOCKS * 4)
+    old_aux = batch["aux_target"][:, :, :4].reshape(n, -1)  # the v5 (8,) layout
+    assert math.isclose(parts["value"], float(F.mse_loss(value, batch["value"][:, :4])),
+                        rel_tol=1e-5)
+    assert math.isclose(parts["aux"], float(F.mse_loss(aux, old_aux)), rel_tol=1e-5)
 
 
 def test_pre_aux_checkpoint_loads_with_fresh_aux_head() -> None:
