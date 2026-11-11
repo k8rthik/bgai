@@ -1,17 +1,20 @@
-"""State -> numpy encoding, v5 (plan Task 3; bump ``ENCODING_VERSION`` on
-any layout change, and only ever append to ``globals``: a net trained on an
-older encoding reads its prefix, ``ModelConfig.global_dim``).
+"""State -> numpy encoding, v6 (plan Task 3; bump ``ENCODING_VERSION`` on
+any layout change, and only ever append: a net trained on an older
+encoding reads its prefixes, ``ModelConfig.global_dim`` entries of
+``globals`` and ``ModelConfig.hex_feat_dim`` columns of each hex row).
 
-Everything is mover-relative: seat blocks are ordered [mover, next
+Everything is mover-relative: seat slots are ordered [mover, next
 clockwise, ...] by rotating ``state.setup.factions`` to the mover, and
-hex ownership is a mover-relative seat one-hot. Values are stored as
-small ints (counts, not normalized); the torch data loader converts to
-float and scales.
+hex ownership is a mover-relative seat one-hot. A table of 2 to 5 seats
+fills that many slots; a slot past the table's seats reads all zeros.
+Values are stored as small ints (counts, not normalized); the torch data
+loader converts to float and scales.
 
 Layout (verified by tests/test_encode_state.py):
-- ``hex_planes`` (113, HEX_FEAT_DIM) int8, row = vocab.HEXES order:
+- ``hex_planes`` (113, HEX_FEAT_DIM) int8, one row per original-map cell
+  (``vocab.hex_rows``; on the original map, row = vocab.HEXES order):
   terrain color one-hot (7) | river flag (1) | building one-hot (5) |
-  owner mover-relative seat one-hot (4)
+  owner mover-relative seat one-hot, slots 0-3 (4) | owner slot 4 (1, v6)
 - ``globals`` (GLOBAL_DIM,) int16:
   4 seat blocks of SEAT_BLOCK each, then game context:
   round one-hot (7, index=round 0..6) | phase one-hot (6) |
@@ -68,6 +71,14 @@ Layout (verified by tests/test_encode_state.py):
   then coins on each bonus tile in the pool (10, sorted) | for each power
   action ACT1-ACT6, the other seats still to pass that can pay for it now
   (6).
+  -- that is the whole v5 vector, ``GLOBAL_DIM_V5`` = 655 entries. v6
+  seats 2-, 3- and 5-player tables. Every section above keeps its four
+  slots in place, and v6 appends slot 4's block of each, in section
+  order: seat (57) | economy (17) | scoring (15) | plan (18) | rivals (9)
+  then which of the 5 slots hold a seat (5, ``SEAT_MASK``) | player count
+  one-hot over 2, 3, 4, 5 (4). ``SEAT_SECTIONS`` gives every slot's
+  offset. A 4-player state leaves slot 4 at zero, so its first
+  ``GLOBAL_DIM_V5`` entries and ``HEX_FEAT_DIM_V5`` hex columns are v5's.
 
 Economy semantics:
 - income is ``income.faction_income`` summed over its base, building,
@@ -153,18 +164,31 @@ Rivals semantics (v5):
   pool that no seat holds, 0 for the others (v1 marks which are in it).
 - a power action that is already taken reads 0. Bidders exclude the
   mover, seats that have passed, and dropped seats.
+
+Seat semantics (v6):
+- slot i holds the seat i places clockwise of the mover, and a seat's
+  block reads the same in whichever slot it lands. Facts over "the other
+  seats" (cult rank, contact, leech, contest, bidders, network awards)
+  read every seat at the table, so they hold at any player count.
+- an absent slot is all zeros in every section and in the hex owner
+  columns; the mask, not a zero block, says whether a slot holds a seat.
+- hex rows are board cells, not hex keys, so a map that moves rivers or
+  recolours land on the original 113 cells (Fire & Ice side 2, Fjords
+  v2.1) encodes; a map with other cells raises ``vocab.UnsupportedBoard``.
 """
 
 from __future__ import annotations
 
 import functools
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from operator import is_
+from typing import NamedTuple
 
 import numpy as np
 
 from bgai.engine.tm import actions_terraform as _registers_giants_hooks  # noqa: F401
+from bgai.engine.tm.board import Board
 from bgai.engine.tm.connectivity import directly_adjacent, effective_shipping, reachable
 from bgai.engine.tm.cults import advance
 from bgai.engine.tm.factions.hooks import hooks_for
@@ -202,6 +226,7 @@ from bgai.training.vocab import (
     FACTION_INDEX,
     FACTION_NAMES,
     HEXES,
+    hex_rows,
 )
 
 _BON_IDS: tuple[str, ...] = tuple(sorted(BONUS_TILES))
@@ -212,7 +237,17 @@ _TOWN_IDS: tuple[str, ...] = tuple(sorted(TOWN_TILES))
 _PHASES: tuple[Phase, ...] = tuple(Phase)
 _PHASE_INDEX = {p: i for i, p in enumerate(_PHASES)}
 
-HEX_FEAT_DIM = len(COLORS) + 1 + len(BUILDINGS) + 4  # 7 + 1 + 5 + 4 = 17
+MAX_SEATS = 5
+"""Seat slots per section from v6: tables of 2 to 5 players."""
+PLAYER_COUNTS: tuple[int, ...] = (2, 3, 4, 5)
+_LEGACY_SEATS = 4
+"""Slots every section held in place through v5; v6 appends the fifth."""
+
+HEX_OWNER_OFFSET = len(COLORS) + 1 + len(BUILDINGS)  # 7 + 1 + 5 = 13
+HEX_FEAT_DIM_V5 = HEX_OWNER_OFFSET + _LEGACY_SEATS  # 17
+"""Hex row width through v5. A net trained at it reads the leading
+``HEX_FEAT_DIM_V5`` columns of every later row (``ModelConfig.hex_feat_dim``)."""
+HEX_FEAT_DIM = HEX_OWNER_OFFSET + MAX_SEATS  # 18
 
 # Per-seat block: faction one-hot | C,W,P,priest_pool,VP | bowls (3) |
 # shipping,dig | spades,extra_actions | passed | is_active | cults (4) |
@@ -232,7 +267,7 @@ _FAV_OFFSET = _BON_OFFSET + len(_BON_IDS)
 _TOWNS_OFFSET = _FAV_OFFSET + len(_FAV_IDS)
 SEAT_BLOCK = _TOWNS_OFFSET + 1  # 57
 
-_CTX_ROUND = 4 * SEAT_BLOCK
+_CTX_ROUND = _LEGACY_SEATS * SEAT_BLOCK
 _CTX_PHASE = _CTX_ROUND + 7
 _CTX_SCORE = _CTX_PHASE + len(_PHASES)
 _SCORE_TILE_DIM = len(CULTS4) + 1 + 1  # cult one-hot + CULT_P flag folded + req
@@ -254,7 +289,7 @@ _ECON_TARGETS = _ECON_SUPPLY + len(BUILDINGS)
 ECON_SEAT_BLOCK = _ECON_TARGETS + _MAX_SPADES + 1  # 17
 
 _ECON_BASE = GLOBAL_DIM_V1
-_CTX_TOWN_POOL = _ECON_BASE + 4 * ECON_SEAT_BLOCK
+_CTX_TOWN_POOL = _ECON_BASE + _LEGACY_SEATS * ECON_SEAT_BLOCK
 _CTX_FAVOR_POOL = _CTX_TOWN_POOL + len(_TOWN_IDS)
 GLOBAL_DIM_V2 = _CTX_FAVOR_POOL + len(_FAV_IDS)
 """Width of the v2 globals vector (v1 plus the economy block)."""
@@ -266,7 +301,7 @@ _SCORE_CONTACT = _SCORE_CULT_STEPS + len(CULTS4)
 SCORE_SEAT_BLOCK = _SCORE_CONTACT + 3  # 15
 
 _SCORE_BASE = GLOBAL_DIM_V2
-_CTX_SCORE_IDS = _SCORE_BASE + 4 * SCORE_SEAT_BLOCK
+_CTX_SCORE_IDS = _SCORE_BASE + _LEGACY_SEATS * SCORE_SEAT_BLOCK
 GLOBAL_DIM_V3 = _CTX_SCORE_IDS + 6 * len(SCORE_TILES)
 """Width of the v3 globals vector (v2 plus the scoring block)."""
 
@@ -292,7 +327,7 @@ _TILE_REWARDS = ("C", "W", "P", "PW", "SPADE")
 PLAN_TILE_DIM = len(_TILE_EVENTS) + len(_TILE_CULTS) + 1 + len(_TILE_REWARDS)  # 17
 
 _PLAN_BASE = GLOBAL_DIM_V3
-_CTX_PLAN_TILES = _PLAN_BASE + 4 * PLAN_SEAT_BLOCK
+_CTX_PLAN_TILES = _PLAN_BASE + _LEGACY_SEATS * PLAN_SEAT_BLOCK
 _CTX_ROUNDS_LEFT = _CTX_PLAN_TILES + 2 * PLAN_TILE_DIM
 GLOBAL_DIM_V4 = _CTX_ROUNDS_LEFT + 1
 """Width of the v4 globals vector (v3 plus the plan block)."""
@@ -307,9 +342,49 @@ RIVAL_SEAT_BLOCK = _RIVAL_THREAT + 1  # 9
 
 _ACT_IDS: tuple[str, ...] = tuple(sorted(POWER_ACTIONS))
 _RIVAL_BASE = GLOBAL_DIM_V4
-_CTX_BON_COINS = _RIVAL_BASE + 4 * RIVAL_SEAT_BLOCK
+_CTX_BON_COINS = _RIVAL_BASE + _LEGACY_SEATS * RIVAL_SEAT_BLOCK
 _CTX_ACT_CONTEST = _CTX_BON_COINS + len(_BON_IDS)
-GLOBAL_DIM = _CTX_ACT_CONTEST + len(_ACT_IDS)
+GLOBAL_DIM_V5 = _CTX_ACT_CONTEST + len(_ACT_IDS)
+"""Width of the v5 globals vector (v4 plus the rivals block)."""
+
+_FIFTH_SEAT = GLOBAL_DIM_V5
+_FIFTH_ECON = _FIFTH_SEAT + SEAT_BLOCK
+_FIFTH_SCORE = _FIFTH_ECON + ECON_SEAT_BLOCK
+_FIFTH_PLAN = _FIFTH_SCORE + SCORE_SEAT_BLOCK
+_FIFTH_RIVAL = _FIFTH_PLAN + PLAN_SEAT_BLOCK
+SEAT_MASK = _FIFTH_RIVAL + RIVAL_SEAT_BLOCK
+"""Offset of the 5 seat-present flags, one per mover-relative slot."""
+_PLAYER_COUNT = SEAT_MASK + MAX_SEATS
+GLOBAL_DIM = _PLAYER_COUNT + len(PLAYER_COUNTS)
+
+
+class SeatSection(NamedTuple):
+    """A per-seat block: its width and where each mover-relative slot's
+    copy starts in ``globals``."""
+
+    width: int
+    starts: tuple[int, ...]
+
+    def block(self, values: np.ndarray, slot: int) -> np.ndarray:
+        """Slot ``slot``'s block of an encoded ``globals`` vector."""
+        start = self.starts[slot]
+        return values[..., start : start + self.width]
+
+
+def _section(first: int, width: int, fifth: int) -> SeatSection:
+    return SeatSection(width, (*range(first, first + _LEGACY_SEATS * width, width), fifth))
+
+
+SEAT_SECTIONS: dict[str, SeatSection] = {
+    "seat": _section(0, SEAT_BLOCK, _FIFTH_SEAT),
+    "economy": _section(_ECON_BASE, ECON_SEAT_BLOCK, _FIFTH_ECON),
+    "scoring": _section(_SCORE_BASE, SCORE_SEAT_BLOCK, _FIFTH_SCORE),
+    "plan": _section(_PLAN_BASE, PLAN_SEAT_BLOCK, _FIFTH_PLAN),
+    "rivals": _section(_RIVAL_BASE, RIVAL_SEAT_BLOCK, _FIFTH_RIVAL),
+}
+"""Every per-seat section by name (module docstring): slots 0-3 sit where
+v1-v5 put them, slot 4 in v6's appended tail."""
+_SEAT_STARTS = SEAT_SECTIONS["seat"].starts
 
 _SPADE_ACTIONS: tuple[tuple[str, int, int], ...] = tuple(
     (name, act.cost_power, act.gain["SPADE"])
@@ -338,12 +413,29 @@ class StateEncoding:
 
 def _seat_order(state: GameState, faction: str) -> tuple[str, ...]:
     seats = state.setup.factions
+    if len(seats) not in PLAYER_COUNTS:
+        raise ValueError(f"{len(seats)} seats; the encoding holds {PLAYER_COUNTS}")
     pivot = seats.index(faction)
     return seats[pivot:] + seats[:pivot]
 
 
+def present_seats(globals_: np.ndarray) -> np.ndarray:
+    """Which mover-relative slots of an encoded ``globals`` vector (or a
+    stack of them) hold a seat, as bools of width ``MAX_SEATS``."""
+    return globals_[..., SEAT_MASK : SEAT_MASK + MAX_SEATS] > 0
+
+
+def pad_seats(per_seat: np.ndarray) -> np.ndarray:
+    """``per_seat`` (one row per seat, mover-relative) zero-padded to
+    ``MAX_SEATS`` rows: the slot layout every per-seat target uses."""
+    pad = [(0, MAX_SEATS - len(per_seat))] + [(0, 0)] * (per_seat.ndim - 1)
+    return np.pad(per_seat, pad)
+
+
 @state_memo(maxsize=2048)
-def _hex_planes(hexes: Mapping[str, HexState], faction: str, seats: tuple[str, ...]) -> np.ndarray:
+def _hex_planes(
+    hexes: Mapping[str, HexState], faction: str, seats: tuple[str, ...], board: Board
+) -> np.ndarray:
     """Hex rows, memoised on the ``state.hexes`` mapping object.
 
     The engine rebuilds that mapping only when a hex changes (a build,
@@ -351,12 +443,12 @@ def _hex_planes(hexes: Mapping[str, HexState], faction: str, seats: tuple[str, .
     actions, leech answers, cult sends -- hands the child state the very
     same mapping object, so a search tree shares it widely. The rows
     depend on nothing else but the mover-relative seat order, which is a
-    function of ``(seats, faction)``.
+    function of ``(seats, faction)``, and the board's cell order.
     """
     pivot = seats.index(faction)
     seat_of = {name: i for i, name in enumerate(seats[pivot:] + seats[:pivot])}
     planes = np.zeros((len(HEXES), HEX_FEAT_DIM), dtype=np.int8)
-    for row, hex_key in enumerate(HEXES):
+    for row, hex_key in enumerate(hex_rows(board)):
         hx = hexes[hex_key]
         if hx.color in COLOR_INDEX:
             planes[row, COLOR_INDEX[hx.color]] = 1
@@ -365,7 +457,7 @@ def _hex_planes(hexes: Mapping[str, HexState], faction: str, seats: tuple[str, .
         if hx.building is not None:
             planes[row, len(COLORS) + 1 + BUILDING_INDEX[hx.building]] = 1
         if hx.owner is not None and hx.owner in seat_of:
-            planes[row, len(COLORS) + 1 + len(BUILDINGS) + seat_of[hx.owner]] = 1
+            planes[row, HEX_OWNER_OFFSET + seat_of[hx.owner]] = 1
     planes.setflags(write=False)
     return planes
 
@@ -701,28 +793,34 @@ def clear_caches() -> None:
     _network_awards.cache_clear()
 
 
-def _economy(state: GameState, order: tuple[str, ...]) -> list[int]:
+def _in_place(rows: Sequence[Sequence[int]], width: int) -> list[int]:
+    """Slots 0-3 of a section, flat, with absent seats' blocks as zeros."""
     values: list[int] = []
-    for name in order:
-        values += _seat_economy(state, name)
-    values += [state.towns_pool.get(t, 0) for t in _TOWN_IDS]
-    values += [state.favors_pool.get(t, 0) for t in _FAV_IDS]
-    return values
+    for row in rows[:_LEGACY_SEATS]:
+        values += row
+    return values + [0] * (width * max(0, _LEGACY_SEATS - len(rows)))
 
 
-def _scoring(state: GameState, order: tuple[str, ...]) -> list[int]:
+def _pools(state: GameState) -> list[int]:
+    return [state.towns_pool.get(t, 0) for t in _TOWN_IDS] + [
+        state.favors_pool.get(t, 0) for t in _FAV_IDS
+    ]
+
+
+def _scoring(state: GameState, order: tuple[str, ...]) -> list[list[int]]:
     sizes = {name: _seat_network_size(state, name) for name in state.factions}
     network_vp = _network_awards(tuple(sizes.items()))
     keys = tuple(fs.keys for fs in state.factions.values())
     cults = _cult_cache.get((state.cults, state.cult_10), keys, lambda: _cult_standing(state))
     contact = _contact_cache.get((state.hexes, state.bridges), (), lambda: _contact(state))
-    values: list[int] = []
+    rows: list[list[int]] = []
     for name in order:
         cult_vp, *standing = cults[name]
-        values += [sizes[name], network_vp.get(name, 0), cult_vp, _seat_resource_vp(state, name)]
-        values += standing
-        values += contact[name]
-    return values
+        rows.append([
+            sizes[name], network_vp.get(name, 0), cult_vp, _seat_resource_vp(state, name),
+            *standing, *contact[name],
+        ])
+    return rows
 
 
 def _seat_shape(state: GameState, name: str) -> _PlanShape:
@@ -764,15 +862,11 @@ def _seat_plan(state: GameState, name: str) -> tuple[int, ...]:
     )
 
 
-def _plan(state: GameState, order: tuple[str, ...]) -> list[int]:
-    values: list[int] = []
-    for name in order:
-        values += _seat_plan(state, name)
+def _plan_tiles(state: GameState) -> list[int]:
     tiles = state.setup.score_tiles
-    values += _plan_context_cache.get(
+    return _plan_context_cache.get(
         (tiles,), (state.round,), lambda: _plan_context(tiles, state.round)
     )
-    return values
 
 
 def _seat_reach(state: GameState, name: str) -> frozenset[str]:
@@ -820,7 +914,8 @@ def _rival_board(state: GameState) -> dict[str, list[int]]:
     return out
 
 
-def _rivals(state: GameState, order: tuple[str, ...]) -> list[int]:
+def _rivals(state: GameState, order: tuple[str, ...]) -> tuple[list[list[int]], list[int]]:
+    """(per-seat rows in ``order``, the bonus-coin and power-action context)."""
     factions = state.factions
     board = _rival_cache.get(
         (
@@ -840,37 +935,40 @@ def _rivals(state: GameState, order: tuple[str, ...]) -> list[int]:
         ),
         lambda: _rival_board(state),
     )
-    values: list[int] = []
+    rows = []
     for name in order:
         power = factions[name].power
-        values += [_usable_power(power), power.gainable(), *board[name]]
+        rows.append([_usable_power(power), power.gainable(), *board[name]])
     held = {fs.bonus for fs in factions.values()}
     pool = state.setup.bonus_tiles
-    values += [state.bonus_coins.get(t, 0) if t in pool and t not in held else 0 for t in _BON_IDS]
+    context = [
+        state.bonus_coins.get(t, 0) if t in pool and t not in held else 0 for t in _BON_IDS
+    ]
     bidders = [
         _usable_power(fs.power)
         for name, fs in factions.items()
         if name != order[0] and not fs.passed and not fs.dropped
     ]
-    values += [
+    context += [
         0
         if act in state.power_actions_taken
         else sum(p >= POWER_ACTIONS[act].cost_power for p in bidders)
         for act in _ACT_IDS
     ]
-    return values
+    return rows, context
 
 
 def encode_state(state: GameState, faction: str) -> StateEncoding:
     order = _seat_order(state, faction)
+    setup = state.setup
     # Read-only shared array: consumers copy (astype/np.stack) before use.
-    planes = _hex_planes(state.hexes, faction, state.setup.factions)
+    planes = _hex_planes(state.hexes, faction, setup.factions, setup.board)
 
     g = np.zeros(GLOBAL_DIM, dtype=np.int16)
     active = state.turn_order[state.active_index] if state.turn_order else None
     for seat, name in enumerate(order):
         fs = state.factions[name]
-        base = seat * SEAT_BLOCK
+        base = _SEAT_STARTS[seat]
         g[base + FACTION_INDEX[name]] = 1
         g[base + _RES_OFFSET : base + _RES_OFFSET + _N_RES] = (
             fs.coins, fs.workers, fs.priests, fs.priest_pool, fs.vp
@@ -910,11 +1008,26 @@ def encode_state(state: GameState, faction: str) -> StateEncoding:
         if act.startswith("ACT") and act[3:].isdigit():
             g[_CTX_ACTS + int(act[3:]) - 1] = 1
     g[_CTX_PENDING] = len(state.pending)
-    derived = _economy(state, order) + _scoring(state, order)
+    economy = [_seat_economy(state, name) for name in order]
+    scoring = _scoring(state, order)
+    derived = (
+        _in_place(economy, ECON_SEAT_BLOCK) + _pools(state) + _in_place(scoring, SCORE_SEAT_BLOCK)
+    )
     g[_ECON_BASE:_CTX_SCORE_IDS] = np.clip(derived, _INT16.min, _INT16.max)
     for r, tile in enumerate(state.setup.score_tiles):
         g[_CTX_SCORE_IDS + r * len(SCORE_TILES) + _SCORE_TILE_INDEX[_score_tile_key(tile)]] = 1
-    g[_PLAN_BASE:_RIVAL_BASE] = _plan(state, order)
-    g[_RIVAL_BASE:] = _rivals(state, order)
+    plan = [_seat_plan(state, name) for name in order]
+    g[_PLAN_BASE:_RIVAL_BASE] = _in_place(plan, PLAN_SEAT_BLOCK) + _plan_tiles(state)
+    rivals, rival_context = _rivals(state, order)
+    g[_RIVAL_BASE:GLOBAL_DIM_V5] = _in_place(rivals, RIVAL_SEAT_BLOCK) + rival_context
+
+    if len(order) > _LEGACY_SEATS:
+        fifth = _LEGACY_SEATS
+        g[_FIFTH_ECON:_FIFTH_PLAN] = np.clip(
+            [*economy[fifth], *scoring[fifth]], _INT16.min, _INT16.max
+        )
+        g[_FIFTH_PLAN:SEAT_MASK] = [*plan[fifth], *rivals[fifth]]
+    g[SEAT_MASK : SEAT_MASK + len(order)] = 1
+    g[_PLAYER_COUNT + PLAYER_COUNTS.index(len(order))] = 1
 
     return StateEncoding(hex_planes=planes, globals=g)

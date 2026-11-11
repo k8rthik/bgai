@@ -8,11 +8,13 @@ checkpoint is only compatible with shards of the same version.
 
 from __future__ import annotations
 
-from bgai.engine.tm.board import base_board
+from functools import cache
+
+from bgai.engine.tm.board import Board, base_board, terrain_id
 from bgai.engine.tm.factions_data import CULTS, FACTION_SPECIAL_ACTIONS, FACTIONS
 from bgai.engine.tm.tiles import BONUS_TILES, FAVOR_TILES, POWER_ACTIONS, TOWN_TILES
 
-ENCODING_VERSION = 5
+ENCODING_VERSION = 6
 
 
 def require_checkpoint_encoding(version: object) -> None:
@@ -21,8 +23,9 @@ def require_checkpoint_encoding(version: object) -> None:
 
     Datasets and shards must match ``ENCODING_VERSION`` exactly, but a
     checkpoint may be older: encodings from v2 on only append to the
-    ``globals`` vector, and the net reads the prefix it was trained on
-    (``ModelConfig.global_dim``). Every future layout change must stay
+    ``globals`` vector, v6 also appends a column to each hex-plane row, and
+    the net reads the prefixes it was trained on (``ModelConfig.global_dim``,
+    ``ModelConfig.hex_feat_dim``). Every future layout change must stay
     append-only or tighten this check.
     """
     if not isinstance(version, int) or not 1 <= version <= ENCODING_VERSION:
@@ -39,7 +42,44 @@ can keep strong players' decisions only. v4 added per-record
 rather than guessing the missing fields."""
 
 HEXES: tuple[str, ...] = tuple(sorted(base_board().hexes))
+"""The original map's hex keys, sorted: hex-plane row ``i`` is the board
+cell ``HEXES[i]`` occupies on that map (``hex_rows``)."""
 HEX_INDEX: dict[str, int] = {h: i for i, h in enumerate(HEXES)}
+
+
+class UnsupportedBoard(ValueError):
+    """A map whose cells are not the original map's 113. Hex planes and
+    move hex ids have one row per original cell, so such a map has no
+    encoding."""
+
+
+@cache
+def hex_rows(board: Board) -> tuple[str, ...]:
+    """``board``'s hex key on each hex-plane row.
+
+    Rows are board cells (row, col), in the order ``HEXES`` gives the
+    original map's. A map on the same cells -- rivers moved or land
+    recoloured, as on Fire & Ice side 2 or Fjords v2.1 -- puts each cell on
+    its original row under whatever key that map gives it, so a row means
+    the same place on every such map. On the original map this is
+    ``HEXES``. Raises ``UnsupportedBoard`` for any other cell set.
+    """
+    base = base_board().hexes
+    by_cell = {(h.row, h.col): key for key, h in board.hexes.items()}
+    cells = [(base[key].row, base[key].col) for key in HEXES]
+    if by_cell.keys() != set(cells):
+        raise UnsupportedBoard(
+            f"map {terrain_id(board.terrain)[:12]} has {len(by_cell)} cells, "
+            f"{len(by_cell.keys() - set(cells))} of them off the original map's {len(cells)}"
+        )
+    return tuple(by_cell[cell] for cell in cells)
+
+
+@cache
+def hex_index(board: Board) -> dict[str, int]:
+    """``board``'s hex key -> hex-plane row (``hex_rows``); equal to
+    ``HEX_INDEX`` on the original map."""
+    return {key: row for row, key in enumerate(hex_rows(board))}
 
 # Every verb the encoders can meet: the 18 corpus decision verbs, plus
 # the three verbs only *generated* play produces -- `lose_spade` (the

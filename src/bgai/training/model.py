@@ -24,7 +24,12 @@ import torch
 from torch import nn
 
 from bgai.training.encode_move import MOVE_FIELDS
-from bgai.training.encode_state import GLOBAL_DIM, GLOBAL_DIM_V1, HEX_FEAT_DIM
+from bgai.training.encode_state import (
+    GLOBAL_DIM,
+    GLOBAL_DIM_V1,
+    HEX_FEAT_DIM,
+    HEX_FEAT_DIM_V5,
+)
 from bgai.training.torsos import build_torso, mlp_torso
 from bgai.training.vocab import FACTION_NAMES, HEXES
 
@@ -106,6 +111,13 @@ class ModelConfig:
     checkpoint saved before this field existed restores as
     ``GLOBAL_DIM_V1`` (``model_config_from_checkpoint``); a fresh config
     reads the whole current vector."""
+    hex_feat_dim: int = HEX_FEAT_DIM
+    """Leading columns of each encoded hex-plane row the net reads.
+
+    Encoding v6 appends the fifth seat's owner column to every row, so a
+    net trained on 17-column rows reads their prefix, the way ``global_dim``
+    reads the globals'. Every torso honours it. A checkpoint saved before
+    this field existed restores as ``HEX_FEAT_DIM_V5``."""
 
 
 class PolicyValueNet(nn.Module):
@@ -115,7 +127,11 @@ class PolicyValueNet(nn.Module):
         c = self.cfg
         if not 0 < c.global_dim <= GLOBAL_DIM:
             raise ValueError(f"global_dim {c.global_dim} outside 1..{GLOBAL_DIM}")
-        state_dim = len(HEXES) * HEX_FEAT_DIM + c.global_dim + c.faction_embed
+        if not HEX_FEAT_DIM_V5 <= c.hex_feat_dim <= HEX_FEAT_DIM:
+            raise ValueError(
+                f"hex_feat_dim {c.hex_feat_dim} outside {HEX_FEAT_DIM_V5}..{HEX_FEAT_DIM}"
+            )
+        state_dim = len(HEXES) * c.hex_feat_dim + c.global_dim + c.faction_embed
 
         self.faction_embed = nn.Embedding(len(FACTION_NAMES), c.faction_embed)
         if c.torso != "mlp":
@@ -150,6 +166,9 @@ class PolicyValueNet(nn.Module):
         self, hex_planes: torch.Tensor, globals_: torch.Tensor, faction: torch.Tensor
     ) -> torch.Tensor:
         faction_vec = self.faction_embed(faction)
+        # contiguous: a strided slice takes another matmul path, and a
+        # 17-column net's outputs would drift in the last bits
+        hex_planes = hex_planes[..., : self.cfg.hex_feat_dim].contiguous()
         globals_ = globals_[..., : self.cfg.global_dim]
         if self.cfg.torso != "mlp":
             return self.torso(hex_planes, globals_, faction_vec)
@@ -211,7 +230,8 @@ def model_config_from_checkpoint(checkpoint: dict) -> ModelConfig:
     plausible-looking wrong values rather than an error.
 
     A checkpoint whose stored config has no ``global_dim`` predates
-    encoding v2 and was trained on the v1 globals width.
+    encoding v2 and was trained on the v1 globals width; one with no
+    ``hex_feat_dim`` predates v6 and was trained on 17-column hex rows.
     """
     stored = (checkpoint or {}).get("config") or {}
     arch = stored.get("model_config") or {}
@@ -221,6 +241,7 @@ def model_config_from_checkpoint(checkpoint: dict) -> ModelConfig:
     return ModelConfig(
         **{
             "global_dim": GLOBAL_DIM_V1,
+            "hex_feat_dim": HEX_FEAT_DIM_V5,
             **known,
             "value_simplex": bool(stored.get("value_simplex", known.get("value_simplex", False))),
             "aux_head": bool(stored.get("aux_head", known.get("aux_head", False))),

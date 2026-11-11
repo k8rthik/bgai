@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 
 from bgai.training.dataset_build import build
+from bgai.training.encode_state import HEX_FEAT_DIM
 from bgai.training.vocab import ENCODING_VERSION
 
 
@@ -24,7 +25,7 @@ def test_build_mini_dataset(tmp_path: Path) -> None:
 
     shard = np.load(tmp_path / manifest["shards"][0]["file"])
     n = shard["chosen"].shape[0]
-    assert shard["hex_planes"].shape == (n, 113, 17)
+    assert shard["hex_planes"].shape == (n, 113, HEX_FEAT_DIM)
     assert shard["cand_counts"].sum() == shard["cand_flat"].shape[0]
     assert (shard["chosen"] < shard["cand_counts"]).all()
     assert (shard["cand_counts"] >= 2).all()
