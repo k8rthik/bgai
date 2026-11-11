@@ -246,8 +246,12 @@ def test_full_corpus_has_only_documented_exclusions() -> None:
     moves_df = pl.read_parquet("data/datasets/moves.parquet")
     deltas_df = pl.read_parquet("data/datasets/deltas.parquet")
     games_meta = pl.read_parquet("data/datasets/games_meta.parquet")
-
-    game_ids = games_meta["game_id"].sort().to_list()
+    # games_meta now also holds the population crawl (~76k games); the counts
+    # below are for the tmtour Div 1-3 corpus, so replay exactly that list
+    corpus = pl.read_parquet("data/catalogue/games.parquet")["game_id"]
+    in_corpus = games_meta.filter(pl.col("game_id").is_in(corpus.implode()))
+    game_ids = in_corpus["game_id"].sort().to_list()
+    assert len(game_ids) == 3563
     unexpected_failures: list[str] = []
     nofaction_count = 0
     anomaly_hits: set[str] = set()
