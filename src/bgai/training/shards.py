@@ -14,8 +14,8 @@ Layout (all arrays share the record axis, n = ``n_records``)::
     n_cand        (n,) int32                real offer size per record
     faction_id    (n,) int16
     seat          (n,) int8
-    final_shares  (n, 4) float32
-    aux_target    (n, 8) float32            present only when has_aux
+    final_shares  (n, MAX_SEATS) float32    zero past the table's seats
+    aux_target    (n, 2, MAX_SEATS) float32 present only when has_aux
     has_aux       () bool
     meta_json     () str                    ShardMeta as JSON
 
@@ -49,11 +49,13 @@ from typing import Any
 import numpy as np
 
 from bgai.training.encode_move import MOVE_FIELDS
-from bgai.training.encode_state import HEX_FEAT_DIM
+from bgai.training.encode_state import HEX_FEAT_DIM, MAX_SEATS
+from bgai.training.model import AUX_FINAL_BLOCKS
 from bgai.training.selfplay import SelfPlayConfig, SelfPlayRecord
 from bgai.training.vocab import ENCODING_VERSION, HEXES
 
-SHARD_FORMAT_VERSION = 1
+SHARD_FORMAT_VERSION = 2
+"""v2: ``final_shares`` and ``aux_target`` hold ``MAX_SEATS`` seat slots."""
 _SHARD_RE = re.compile(r"^it(\d{4,})_a(\d{3,})_(\d{6,})\.npz$")
 _ARRAY_KEYS = (
     "hex_planes", "globals", "candidates", "visits", "n_cand",
@@ -151,8 +153,12 @@ def config_hash(cfg: SelfPlayConfig, extra: dict[str, Any] | None = None) -> str
 def _check_record(r: SelfPlayRecord, index: int, has_aux: bool) -> None:
     if r.final_shares is None:
         raise ValueError(f"record {index} has no final_shares (incomplete game?)")
+    if r.final_shares.shape != (MAX_SEATS,):
+        raise ValueError(f"record {index} final_shares shape {r.final_shares.shape}")
     if (r.aux_target is None) == has_aux:
         raise ValueError(f"record {index} aux_target presence differs from the shard's")
+    if has_aux and r.aux_target.shape != (AUX_FINAL_BLOCKS, MAX_SEATS):
+        raise ValueError(f"record {index} aux_target shape {r.aux_target.shape}")
     if r.hex_planes.shape != (len(HEXES), HEX_FEAT_DIM):
         raise ValueError(f"record {index} hex_planes shape {r.hex_planes.shape}")
     if not np.isin(r.hex_planes, (0, 1)).all():

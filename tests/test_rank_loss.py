@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import torch
 
-from bgai.training.rank_loss import pairwise_rank_loss
+from bgai.training.rank_loss import ordering_stats, pairwise_rank_loss
 
 
 def test_loss_decays_towards_zero_as_the_correct_margin_grows() -> None:
@@ -81,3 +81,18 @@ def test_value_ordering_metrics() -> None:
     assert stats["pairs_total"] == 12    # 6 unordered pairs per row
     assert stats["pairs_correct"] == 6   # first row all right, second all wrong
     assert stats["rows"] == 2
+
+
+def test_a_slot_the_table_leaves_empty_joins_no_pair() -> None:
+    # a 3-player table: slots 3 and 4 are empty, and a head that ranks the
+    # empty slot 3 first must cost nothing for it
+    pred = torch.tensor([[0.5, 0.3, 0.2, 0.9, 0.0]])
+    target = torch.tensor([[0.5, 0.3, 0.2, 0.0, 0.0]])
+    present = torch.tensor([[True, True, True, False, False]])
+    masked = pairwise_rank_loss(pred, target, winner_pair_weight=3.0, seat_mask=present)
+    seated = pairwise_rank_loss(pred[:, :3], target[:, :3], winner_pair_weight=3.0)
+    assert torch.allclose(masked, seated)
+    assert pairwise_rank_loss(pred, target) > masked
+    stats = ordering_stats(pred, target, present)
+    assert stats["pairs_total"] == 3 and stats["pairs_correct"] == 3
+    assert stats["winner_correct"] == 1 and ordering_stats(pred, target)["winner_correct"] == 0

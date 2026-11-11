@@ -45,8 +45,14 @@ from bgai.arena.setups import sample_setup
 from bgai.engine.tm.apply import EngineError
 from bgai.engine.tm.setup import GameSetup
 from bgai.training.encode_move import encode_move
-from bgai.training.encode_state import encode_state
-from bgai.training.model import AUX_FINAL_DIM, PolicyValueNet, final_economy_target
+from bgai.training.encode_state import encode_state, pad_seats
+from bgai.training.model import (
+    PolicyValueNet,
+    aux_mse,
+    final_economy_target,
+    masked_mse,
+    seat_targets,
+)
 from bgai.training.rank_loss import pairwise_rank_loss
 from bgai.training.vocab import FACTION_INDEX
 
@@ -61,11 +67,13 @@ class SelfPlayRecord:
     visits: np.ndarray  # MCTS visit counts, the policy target
     faction_id: int
     seat: int  # mover's absolute seat, to read its own final share
-    final_shares: np.ndarray | None = None  # filled in when the game ends
+    final_shares: np.ndarray | None = None
+    """(MAX_SEATS,) mover-relative final VP shares, zero past the table's
+    seats; filled in when the game ends."""
     aux_target: np.ndarray | None = None
-    """Mover-relative (8,): per-seat [final absolute VP / 150, final town
-    count / 3]. Shares are scale-blind; these teach the torso how big
-    the engine being built will get (C11 economy-myopia fix)."""
+    """(AUX_FINAL_BLOCKS, MAX_SEATS) mover-relative: final absolute VP /
+    150, final town count / 3. Shares are scale-blind; these teach the
+    torso how big the engine being built will get (C11 economy-myopia fix)."""
 
 
 @dataclass(frozen=True)
@@ -216,7 +224,9 @@ def _play_game_inner(
 
     vps = np.array([sim.game.factions[f].vp for f in seats], dtype=np.float32)
     total_vp = float(vps.sum())
-    shares = vps / total_vp if total_vp > 0 else np.full(len(seats), 0.25, dtype=np.float32)
+    shares = (
+        vps / total_vp if total_vp > 0 else np.full(len(seats), 1 / len(seats), dtype=np.float32)
+    )
     towns = np.array(
         [len(sim.game.factions[f].towns) for f in seats], dtype=np.float32
     )
@@ -228,8 +238,10 @@ def _play_game_inner(
             visits=r.visits,
             faction_id=r.faction_id,
             seat=r.seat,
-            final_shares=np.roll(shares, -r.seat),  # mover-relative, like the net
-            aux_target=final_economy_target(np.roll(vps, -r.seat), np.roll(towns, -r.seat)),
+            final_shares=pad_seats(np.roll(shares, -r.seat)),  # mover-relative, like the net
+            aux_target=final_economy_target(
+                pad_seats(np.roll(vps, -r.seat)), pad_seats(np.roll(towns, -r.seat))
+            ),
         )
         for r in records
     ]
@@ -272,23 +284,27 @@ def regularized_loss(
     safe_log_probs = log_probs.masked_fill(~mask, 0.0)
     target = batch["visits"] / batch["visits"].sum(dim=-1, keepdim=True).clamp(min=1e-6)
     policy_loss = -(target * safe_log_probs).sum(dim=-1).mean()
-    value_loss = F.mse_loss(value, batch["value"])
+    shares, present = seat_targets(batch, value.shape[-1])
+    value_loss = masked_mse(value, shares, present)
 
     ref_log_probs = F.log_softmax(ref_logits, dim=-1)
     kl_terms = (log_probs.exp() * (safe_log_probs - ref_log_probs.masked_fill(~mask, 0.0)))
     kl = kl_terms.masked_fill(~mask, 0.0).sum(dim=-1).mean()
-    rank = pairwise_rank_loss(value, batch["value"], winner_pair_weight)
-    winner = batch["value"].argmax(dim=-1)
+    rank = pairwise_rank_loss(value, shares, winner_pair_weight, seat_mask=present)
+    winner = shares.argmax(dim=-1)
     # With value_simplex the head's output IS a distribution over seats;
-    # a bare-linear head gets softmaxed here for the same CE semantics.
-    value_probs = value if net.cfg.value_simplex else value.softmax(dim=-1)
+    # a bare-linear head gets softmaxed over the present seats here for the
+    # same CE semantics.
+    value_probs = (
+        value if net.cfg.value_simplex else value.masked_fill(~present, -torch.inf).softmax(-1)
+    )
     win_ce = -(
         value_probs.gather(-1, winner.unsqueeze(-1)).clamp_min(1e-8).log().squeeze(-1)
     ).mean()
     aux_loss = (
-        # self-play targets cover only the final-economy block; an
+        # self-play targets cover only the final-economy blocks; an
         # imitation base's rest-of-game outputs (aux_vp_to_come) stay untrained
-        F.mse_loss(aux[..., :AUX_FINAL_DIM], batch["aux_target"])
+        aux_mse(aux, batch["aux_target"], present)
         if aux is not None and "aux_target" in batch
         else torch.zeros((), device=value.device)
     )

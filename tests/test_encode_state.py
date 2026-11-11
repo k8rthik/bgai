@@ -572,7 +572,8 @@ def _rivals(globals_: np.ndarray, seat: int) -> dict[str, list[int]]:
 
 def _rival_context(globals_: np.ndarray) -> tuple[dict[str, int], list[int]]:
     coins = globals_[es._CTX_BON_COINS : es._CTX_ACT_CONTEST].tolist()
-    return dict(zip(es._BON_IDS, coins, strict=True)), globals_[es._CTX_ACT_CONTEST :].tolist()
+    contest = globals_[es._CTX_ACT_CONTEST : es.GLOBAL_DIM_V5].tolist()
+    return dict(zip(es._BON_IDS, coins, strict=True)), contest
 
 
 def test_rivals_block_on_a_replayed_round_four_state() -> None:

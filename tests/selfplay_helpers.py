@@ -17,8 +17,8 @@ import torch
 
 from bgai.training.checkpoint_io import save_atomic
 from bgai.training.encode_move import MOVE_FIELDS
-from bgai.training.encode_state import GLOBAL_DIM, HEX_FEAT_DIM
-from bgai.training.model import ModelConfig, PolicyValueNet
+from bgai.training.encode_state import GLOBAL_DIM, HEX_FEAT_DIM, MAX_SEATS, SEAT_MASK
+from bgai.training.model import AUX_FINAL_BLOCKS, ModelConfig, PolicyValueNet
 from bgai.training.selfplay import SelfPlayRecord
 from bgai.training.vocab import ENCODING_VERSION, HEXES
 
@@ -49,25 +49,56 @@ def write_tiny_checkpoint(path: Path, iteration: int = 0, seed: int = 0) -> Poli
     return net
 
 
+_FOUR_SEATS = np.array([1, 1, 1, 1, 0])
+
+
+def four_seats(batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+    """A hand-built training batch made a 4-player table: the globals' seat
+    mask, the value targets' five slots and the seat mask, and the aux
+    targets' (blocks, seats) layout."""
+    present = torch.from_numpy(_FOUR_SEATS).bool()
+    n = len(batch["globals"])
+    globals_ = batch["globals"].clone()
+    globals_[:, SEAT_MASK : SEAT_MASK + MAX_SEATS] = present.float()
+    out = {
+        **batch,
+        "globals": globals_,
+        "value": torch.cat([batch["value"], torch.zeros(n, 1)], dim=1),
+        "seat_mask": present.expand(n, -1),
+    }
+    if "aux_target" in batch:
+        blocks = batch["aux_target"].reshape(n, AUX_FINAL_BLOCKS, 4)
+        out["aux_target"] = torch.cat([blocks, torch.zeros(n, AUX_FINAL_BLOCKS, 1)], dim=2)
+    return out
+
+
 def synthetic_records(
     n: int, rng: np.random.Generator, *, with_aux: bool = True, max_cand: int = 9
 ) -> list[SelfPlayRecord]:
-    """Records with ragged candidate sets (1..max_cand) and binary hex planes."""
+    """4-player records with ragged candidate sets (1..max_cand) and binary
+    hex planes."""
     out = []
     for _ in range(n):
         k = int(rng.integers(1, max_cand + 1))
         shares = rng.random(4).astype(np.float32)
         shares /= shares.sum()
+        hex_planes = rng.integers(0, 2, (len(HEXES), HEX_FEAT_DIM)).astype(np.int8)
+        globals_ = rng.integers(-3, 40, (GLOBAL_DIM,)).astype(np.int16)
+        globals_[SEAT_MASK : SEAT_MASK + MAX_SEATS] = _FOUR_SEATS
+        candidates = rng.integers(0, 8, (k, MOVE_FIELDS)).astype(np.int16)
+        visits = rng.integers(0, 50, (k,)).astype(np.float32)
+        faction_id, seat = int(rng.integers(0, 14)), int(rng.integers(0, 4))
+        aux = rng.random(8).astype(np.float32).reshape(AUX_FINAL_BLOCKS, 4) if with_aux else None
         out.append(
             SelfPlayRecord(
-                hex_planes=rng.integers(0, 2, (len(HEXES), HEX_FEAT_DIM)).astype(np.int8),
-                globals=rng.integers(-3, 40, (GLOBAL_DIM,)).astype(np.int16),
-                candidates=rng.integers(0, 8, (k, MOVE_FIELDS)).astype(np.int16),
-                visits=rng.integers(0, 50, (k,)).astype(np.float32),
-                faction_id=int(rng.integers(0, 14)),
-                seat=int(rng.integers(0, 4)),
-                final_shares=shares,
-                aux_target=rng.random(8).astype(np.float32) if with_aux else None,
+                hex_planes=hex_planes,
+                globals=globals_,
+                candidates=candidates,
+                visits=visits,
+                faction_id=faction_id,
+                seat=seat,
+                final_shares=np.append(shares, np.float32(0)),
+                aux_target=None if aux is None else np.pad(aux, ((0, 0), (0, 1))),
             )
         )
     return out

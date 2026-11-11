@@ -21,6 +21,7 @@ from bgai.training.dataset import ImitationDataset, collate
 from bgai.training.model import (
     PolicyValueNet,
     model_config_from_checkpoint,
+    seat_targets,
 )
 from bgai.training.train import pick_device
 from bgai.training.vocab import FACTION_NAMES, VERBS, require_checkpoint_encoding
@@ -62,7 +63,9 @@ def evaluate_checkpoint(
         k = min(3, logits.shape[1])
         hit3 = (logits.topk(k, dim=-1).indices == chosen[:, None]).any(dim=-1)
         floor += float((1.0 / n_cand.clamp(min=1)).sum().item())
-        value_err += float((value - batch["value"]).abs().mean().item()) * chosen.shape[0]
+        target, present = seat_targets(batch, value.shape[-1])
+        seat_err = ((value - target).abs() * present).sum() / present.sum().clamp(min=1)
+        value_err += float(seat_err.item()) * chosen.shape[0]
 
         # the chosen move's verb id is field 0 of its feature row
         verbs = batch["candidates"][torch.arange(chosen.shape[0]), chosen, 0]

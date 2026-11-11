@@ -19,30 +19,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from seat_setups import SEATS
+from seat_setups import synthetic_setup as _setup
 
 from bgai.arena.driver import SimState, advance, decision, new_game
 from bgai.engine.tm.scoring import compute_cult_scoring, network_awards
-from bgai.engine.tm.setup import GameOptions, GameSetup, load_setup
+from bgai.engine.tm.setup import load_setup
 from bgai.engine.tm.state import GameState, Phase
-from bgai.engine.tm.tiles import SCORE_TILES
-
-SEATS: dict[int, tuple[str, ...]] = {
-    2: ("chaosmagicians", "nomads"),
-    3: ("witches", "nomads", "chaosmagicians"),
-    5: ("engineers", "nomads", "mermaids", "chaosmagicians", "darklings"),
-}
-
-
-def _setup(factions: tuple[str, ...]) -> GameSetup:
-    count = len(factions)
-    return GameSetup(
-        game_id=f"synthetic_{count}p",
-        options=GameOptions(),
-        factions=factions,
-        score_tiles=tuple(SCORE_TILES[f"SCORE{i}"] for i in (2, 3, 4, 5, 6, 7)),
-        bonus_tiles=tuple(f"BON{i}" for i in range(1, count + 4)),
-        player_count=count,
-    )
 
 
 def _step(sim: SimState, prefer_pass: bool) -> tuple[SimState, str, Phase]:

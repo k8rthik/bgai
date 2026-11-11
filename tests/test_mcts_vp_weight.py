@@ -9,6 +9,7 @@ import torch
 from bgai.agents.mcts import MCTSAgent
 from bgai.arena.driver import new_game
 from bgai.engine.tm.setup import load_setup
+from bgai.training.encode_state import MAX_SEATS
 from bgai.training.model import ModelConfig, PolicyValueNet
 
 
@@ -49,7 +50,7 @@ def test_leaf_value_adds_weighted_aux_vp() -> None:
             torch.from_numpy(cand.astype(np.int64))[None],
             torch.ones((1, len(offer)), dtype=torch.bool),
         )
-    np.testing.assert_allclose(v1, v0 + 0.5 * aux[0, :4].numpy(), atol=1e-5)
+    np.testing.assert_allclose(v1, v0 + 0.5 * aux[0, :MAX_SEATS].numpy(), atol=1e-5)
 
 
 def test_terminal_value_adds_weighted_vp() -> None:

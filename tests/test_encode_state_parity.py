@@ -205,6 +205,32 @@ def test_v4_prefix_matches_the_v4_encoder_on_replayed_corpus_games() -> None:
         assert digest.hexdigest() == _V4_DIGESTS[game_id]
 
 
+# The same digest over the first 655 globals and then the first 17 hex-plane
+# columns, written by the v5 encoder (commit 65cf0e6) before v6 added seat
+# slots. A 4-player state keeps that prefix byte for byte: every pre-v6
+# checkpoint reads it.
+_V5_WIDTHS = (655, 17)
+_V5_GAMES = (*_CORPUS_GAMES, "4pLeague_S20_D2L1_G3", "00009")
+_V5_DIGESTS = {
+    "4pLeague_S10_D1L1_G1": "e7f862e2eae9edcf65bdf55cc47fc07cbaf8524d6b2e0060a8ea98ffaaec6ced",
+    "4pLeague_S12_D1L1_G1": "1793386f8ae177f257389edcd9627562d225d21ad973d964fc57de5c9ce9d00e",
+    "4pLeague_S20_D2L1_G3": "1182fbef6239158a623d900565874746b19238ee0cbe9f9a94254ced4d16a7c0",
+    "00009": "3d5848af16f7e6d21c34f88f5304f2811f3b42b55a6cc9a757a849509d98c1c4",
+}
+
+
+def test_v5_prefix_matches_the_v5_encoder_on_replayed_corpus_games() -> None:
+    globals_width, hex_width = _V5_WIDTHS
+    for game_id in _V5_GAMES:
+        digest = hashlib.sha256()
+        for state in _replayed(game_id)[::5]:
+            for mover in state.setup.factions:
+                enc = encode_state(state, mover)
+                digest.update(enc.globals[:globals_width].tobytes())
+                digest.update(np.ascontiguousarray(enc.hex_planes[:, :hex_width]).tobytes())
+        assert digest.hexdigest() == _V5_DIGESTS[game_id]
+
+
 # Prints the sha256 of the full globals of every 5th decision state of one
 # replayed game, each seat as the mover.
 _SEED_PROBE = """

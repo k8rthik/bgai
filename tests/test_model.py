@@ -9,7 +9,7 @@ import torch
 from bgai.training.dataset import ImitationDataset, collate
 from bgai.training.dataset_build import build
 from bgai.training.encode_move import MOVE_FIELDS
-from bgai.training.encode_state import GLOBAL_DIM, HEX_FEAT_DIM
+from bgai.training.encode_state import GLOBAL_DIM, HEX_FEAT_DIM, MAX_SEATS
 from bgai.training.model import ModelConfig, PolicyValueNet
 
 
@@ -32,7 +32,7 @@ def test_forward_shapes_and_masking() -> None:
     logits, value = net(
         b["hex_planes"], b["globals"], b["faction"], b["candidates"], b["cand_mask"]
     )
-    assert logits.shape == (4, 6) and value.shape == (4, 4)
+    assert logits.shape == (4, 6) and value.shape == (4, MAX_SEATS)
     assert torch.isinf(logits[:, -2:]).all() and (logits[:, -2:] < 0).all()
     assert logits.argmax(dim=-1).max().item() < 4  # never picks padding
     probs = logits.softmax(dim=-1)
@@ -76,4 +76,6 @@ def test_dataset_split_and_collate(tmp_path: Path) -> None:
     assert batch["cand_mask"].shape == batch["candidates"].shape[:2]
     assert (batch["chosen"] < batch["cand_mask"].sum(dim=1)).all()
     assert torch.allclose(batch["value"].sum(dim=1), torch.ones(8), atol=1e-5)
+    assert batch["seat_mask"].tolist() == [[True] * 4 + [False]] * 8  # the corpus is 4-player
+    assert (batch["value"][:, 4] == 0).all() and batch["aux"].shape == (8, 5, MAX_SEATS)
     assert (batch["weight"] > 0).all()

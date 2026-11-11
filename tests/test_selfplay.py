@@ -12,12 +12,21 @@ import random
 
 import numpy as np
 import torch
+import torch.nn.functional as F
+from selfplay_helpers import four_seats
 
 from bgai.agents.mcts import MCTSAgent
 from bgai.arena.setups import sample_setup
 from bgai.training.encode_move import MOVE_FIELDS
-from bgai.training.encode_state import GLOBAL_DIM, HEX_FEAT_DIM
-from bgai.training.model import ModelConfig, PolicyValueNet
+from bgai.training.encode_state import (
+    GLOBAL_DIM,
+    GLOBAL_DIM_V1,
+    HEX_FEAT_DIM,
+    HEX_FEAT_DIM_V5,
+    LEGACY_SEATS,
+    MAX_SEATS,
+)
+from bgai.training.model import AUX_FINAL_BLOCKS, ModelConfig, PolicyValueNet
 from bgai.training.selfplay import SelfPlayConfig, play_game, regularized_loss
 
 
@@ -34,8 +43,8 @@ def test_self_play_game_yields_usable_targets() -> None:
     for r in records[:20]:
         assert r.visits.sum() > 0, "a recorded decision must have search visits"
         assert r.candidates.shape[0] == r.visits.shape[0]
-        assert r.final_shares is not None and r.final_shares.shape == (4,)
-        assert np.isclose(r.final_shares.sum(), 1.0, atol=1e-5)
+        assert r.final_shares is not None and r.final_shares.shape == (MAX_SEATS,)
+        assert np.isclose(r.final_shares.sum(), 1.0, atol=1e-5) and r.final_shares[4] == 0
 
 
 def test_faction_id_is_the_faction_vocab_index() -> None:
@@ -87,7 +96,7 @@ def test_kl_anchor_restrains_the_policy() -> None:
     frozen.eval()
 
     n, n_cand = 4, 6
-    batch = {
+    batch = four_seats({
         "hex_planes": torch.randn(n, 113, HEX_FEAT_DIM),
         "globals": torch.randn(n, GLOBAL_DIM),
         "faction": torch.randint(0, 14, (n,)),
@@ -96,7 +105,7 @@ def test_kl_anchor_restrains_the_policy() -> None:
         "value": torch.rand(n, 4),
         # a target that strongly disagrees with whatever the net believes
         "visits": torch.tensor([[10.0, 0, 0, 0, 0, 0]] * n),
-    }
+    })
 
     def drift(lambda_kl: float) -> float:
         model = _net()
@@ -131,7 +140,7 @@ def test_kl_anchor_restrains_the_policy() -> None:
 def test_loss_components_are_all_reported() -> None:
     net, frozen = _net(), _net()
     n, n_cand = 2, 4
-    batch = {
+    batch = four_seats({
         "hex_planes": torch.randn(n, 113, HEX_FEAT_DIM),
         "globals": torch.randn(n, GLOBAL_DIM),
         "faction": torch.randint(0, 14, (n,)),
@@ -139,7 +148,7 @@ def test_loss_components_are_all_reported() -> None:
         "cand_mask": torch.ones((n, n_cand), dtype=torch.bool),
         "value": torch.rand(n, 4),
         "visits": torch.rand(n, n_cand) + 0.1,
-    }
+    })
     _, parts = regularized_loss(net, frozen, batch, lambda_kl=1.0)
     assert set(parts) == {"policy", "value", "rank", "win", "aux", "kl", "total"}
     assert parts["kl"] >= -1e-6
@@ -196,7 +205,7 @@ def test_losses_are_finite_with_padded_candidates() -> None:
     mask[:, 4:] = False  # two padded slots per row
     visits = torch.zeros(n, n_cand)
     visits[:, :4] = torch.rand(n, 4) + 0.1
-    batch = {
+    batch = four_seats({
         "hex_planes": torch.randn(n, 113, HEX_FEAT_DIM),
         "globals": torch.randn(n, GLOBAL_DIM),
         "faction": torch.randint(0, 14, (n,)),
@@ -204,7 +213,7 @@ def test_losses_are_finite_with_padded_candidates() -> None:
         "cand_mask": mask,
         "value": torch.rand(n, 4),
         "visits": visits,
-    }
+    })
     loss, parts = regularized_loss(net, frozen, batch, lambda_kl=1.0)
     assert torch.isfinite(loss), parts
     assert all(math.isfinite(v) for v in parts.values()), parts
@@ -276,9 +285,10 @@ def test_aux_targets_teach_economy_scale(monkeypatch=None) -> None:
     records = play_game(agent, setup, random.Random(7), cfg)
     assert records
     for r in records[:5]:
-        assert r.aux_target is not None and r.aux_target.shape == (8,)
-        assert (r.aux_target[:4] >= 0).all()  # scaled absolute VP
-        assert (r.aux_target[4:] >= 0).all() and (r.aux_target[4:] <= 3).all()
+        assert r.aux_target is not None and r.aux_target.shape == (AUX_FINAL_BLOCKS, MAX_SEATS)
+        assert (r.aux_target[0] >= 0).all()  # scaled absolute VP
+        assert (r.aux_target[1] >= 0).all() and (r.aux_target[1] <= 3).all()
+        assert not r.aux_target[:, 4].any()  # no fifth seat at a 4-player table
     # mover-relative rotation: two movers at different seats disagree
     by_seat = {r.seat: r.aux_target for r in records}
     seats = sorted(by_seat)
@@ -292,7 +302,7 @@ def test_aux_loss_reported_when_head_enabled() -> None:
     )
     frozen = _net()
     n, n_cand = 2, 4
-    batch = {
+    batch = four_seats({
         "hex_planes": torch.randn(n, 113, HEX_FEAT_DIM),
         "globals": torch.randn(n, GLOBAL_DIM),
         "faction": torch.randint(0, 14, (n,)),
@@ -301,7 +311,7 @@ def test_aux_loss_reported_when_head_enabled() -> None:
         "value": torch.rand(n, 4),
         "visits": torch.rand(n, n_cand) + 0.1,
         "aux_target": torch.rand(n, 8),
-    }
+    })
     loss, parts = regularized_loss(net, frozen, batch, lambda_kl=1.0)
     assert parts["aux"] > 0.0
     loss.backward()
@@ -309,6 +319,39 @@ def test_aux_loss_reported_when_head_enabled() -> None:
         p.grad is not None and torch.isfinite(p.grad).all()
         for p in net.aux_head.parameters()
     )
+
+
+def test_a_pre_v6_net_fine_tunes_on_the_first_four_seat_slots() -> None:
+    # the champion lineage is v1-width with a 4-seat head; v6 records carry
+    # five slots, and its losses must be the plain MSEs it trained on before
+    legacy = ModelConfig(
+        hidden=64, embed=32, move_hidden=32, dropout=0.0, aux_head=True, value_simplex=True,
+        global_dim=GLOBAL_DIM_V1, hex_feat_dim=HEX_FEAT_DIM_V5, seats=LEGACY_SEATS,
+    )
+    torch.manual_seed(0)
+    net, frozen = PolicyValueNet(legacy).eval(), PolicyValueNet(legacy).eval()
+    n, n_cand = 3, 4
+    batch = four_seats({
+        "hex_planes": torch.randn(n, 113, HEX_FEAT_DIM),
+        "globals": torch.randn(n, GLOBAL_DIM),
+        "faction": torch.randint(0, 14, (n,)),
+        "candidates": torch.randint(0, 7, (n, n_cand, MOVE_FIELDS)),
+        "cand_mask": torch.ones((n, n_cand), dtype=torch.bool),
+        "value": torch.softmax(torch.randn(n, 4), dim=-1),
+        "visits": torch.rand(n, n_cand) + 0.1,
+        "aux_target": torch.rand(n, 8),
+    })
+    _, parts = regularized_loss(net, frozen, batch, lambda_kl=1.0)
+    with torch.no_grad():
+        _, value, aux = net.forward_with_aux(
+            batch["hex_planes"], batch["globals"], batch["faction"],
+            batch["candidates"], batch["cand_mask"],
+        )
+    assert value.shape == (n, LEGACY_SEATS) and aux.shape == (n, AUX_FINAL_BLOCKS * 4)
+    old_aux = batch["aux_target"][:, :, :4].reshape(n, -1)  # the v5 (8,) layout
+    assert math.isclose(parts["value"], float(F.mse_loss(value, batch["value"][:, :4])),
+                        rel_tol=1e-5)
+    assert math.isclose(parts["aux"], float(F.mse_loss(aux, old_aux)), rel_tol=1e-5)
 
 
 def test_pre_aux_checkpoint_loads_with_fresh_aux_head() -> None:

@@ -249,7 +249,7 @@ def generate_shard(
     started = time.perf_counter()
     records: list[DecisionRecord] = []
     failed: list[str] = []
-    played = decisions = vp_total = 0
+    played = decisions = vp_total = seats = 0
     for i in games:
         setup = sample_setup(table_setup_rng(cfg.seed, i))
         player = PriorPlayer(agent, cfg.temperature, cfg.explore_decisions)
@@ -265,6 +265,7 @@ def generate_shard(
         played += 1
         decisions += len(traj.steps)
         vp_total += sum(vps(traj.final).values())
+        seats += len(setup.factions)
     npz = out / f"shard_{shard:05d}.npz"
     if records:
         tmp = out / f"shard_{shard:05d}.tmp.npz"
@@ -278,7 +279,7 @@ def generate_shard(
         "records": len(records),
         "bytes": npz.stat().st_size if records else 0,
         "decisions": decisions,
-        "seat_vp_mean": round(vp_total / (4 * played), 2) if played else None,
+        "seat_vp_mean": round(vp_total / seats, 2) if played else None,
         "seconds": round(time.perf_counter() - started, 2),
         "failed_games": failed,
     }

@@ -5,10 +5,10 @@ fixed (score tiles and the bonus pool are public from the start), so the
 search needs no chance nodes and no determinization -- the tree is the
 game tree.
 
-Four-player games break the minimax/negamax assumption that one player's
+Multi-player games break the minimax/negamax assumption that one player's
 gain is another's loss, so each node carries a **value vector**, one
-component per mover-relative seat (Petosa & Balch's max^n, the shape the
-master plan calls for). Selection maximizes the *acting* seat's own
+component per seat at the table, 2 to 5 (Petosa & Balch's max^n, the shape
+the master plan calls for). Selection maximizes the *acting* seat's own
 component; backup adds the whole vector along the path. A scalar
 "win probability" would force the search to pretend TM is zero-sum
 between two of the four seats.
@@ -61,7 +61,7 @@ class _Node:
     seat_of: dict[str, int]
     children: dict[int, _Node | None] = field(default_factory=dict)
     visits: np.ndarray | None = None
-    action_value: np.ndarray | None = None  # (n_actions, 4) summed value vectors
+    action_value: np.ndarray | None = None  # (n_actions, n_seats) summed value vectors
     total_visits: int = 0
     allowed: np.ndarray | None = None  # cached top-k prior indices
     leaf_values: dict[int, tuple[str, np.ndarray]] = field(default_factory=dict)
@@ -76,12 +76,15 @@ class _Node:
     priors_list: list[float] | None = None
     allowed_list: list[int] | None = None  # ``allowed`` sorted ascending
     noised: bool = False  # root priors already mixed with Dirichlet noise
+    even_share: float = 0.25  # an unvisited node's own-value estimate, 1 / seats
 
     def __post_init__(self) -> None:
         n = len(self.offer)
+        seats = self.sim.game.setup.factions
         self.visits = np.zeros(n, dtype=np.int32)
-        self.action_value = np.zeros((n, 4), dtype=np.float32)
-        self.seat = self.sim.game.setup.factions.index(self.faction)
+        self.action_value = np.zeros((n, len(seats)), dtype=np.float32)
+        self.even_share = 1.0 / len(seats)
+        self.seat = seats.index(self.faction)
         self.own_value = self.action_value[:, self.seat]
         self.priors_list = np.asarray(self.priors).tolist()
 
@@ -278,7 +281,8 @@ class MCTSAgent:
         if self.vp_weight <= 0:
             return self.net(*inputs)
         logits, value, aux = self.net.forward_with_aux(*inputs)
-        return logits, value + self.vp_weight * aux[..., :4]
+        # the aux head's first block is each seat's final VP / 150
+        return logits, value + self.vp_weight * aux[..., : value.shape[-1]]
 
     def _lookup(
         self, key: tuple, offer: tuple[ParsedCommand, ...]
@@ -422,7 +426,9 @@ class MCTSAgent:
         seats = sim.game.setup.factions
         vps = np.array([sim.game.factions[f].vp for f in seats], dtype=np.float32)
         total = float(vps.sum())
-        shares = vps / total if total > 0 else np.full(len(seats), 0.25, dtype=np.float32)
+        shares = (
+            vps / total if total > 0 else np.full(len(seats), 1 / len(seats), dtype=np.float32)
+        )
         return (shares + self.vp_weight * vps / 150.0).astype(np.float32)
 
     def _rebase(
@@ -493,7 +499,7 @@ class MCTSAgent:
             if v > 0:
                 q_sum += w / v
                 n_visited += 1
-        fill = q_sum / n_visited if n_visited else 0.25
+        fill = q_sum / n_visited if n_visited else node.even_share
         scale = self.c_puct * math.sqrt(max(node.total_visits, 1))
         priors = node.priors_list
         indices = node.allowed_list if self._allowed(node) is not None else range(len(visits))
@@ -527,7 +533,7 @@ class MCTSAgent:
                 except EngineError:
                     # A move the engine rejects is worth nothing; record a
                     # zero vector so the search stops trying it.
-                    value = np.zeros(4, dtype=np.float32)
+                    value = np.zeros(node.action_value.shape[1], dtype=np.float32)
                     self._backup(path, value)
                     node.children[action] = None
                     node.leaf_values[action] = ("rejected", value)
@@ -615,7 +621,7 @@ class MCTSAgent:
                                 node.sim, node.offer[action], current=(node.faction, node.offer)
                             )
                         except EngineError:
-                            value = np.zeros(4, dtype=np.float32)
+                            value = np.zeros(node.action_value.shape[1], dtype=np.float32)
                             self._revert_virtual_loss(path)
                             self._backup(path, value)
                             node.children[action] = None
@@ -772,6 +778,9 @@ class MCTSAgent:
         ``choose_sim`` argmaxes its visits; self-play reads the whole
         visit distribution as a policy target.
         """
+        seats = len(sim.game.setup.factions)
+        if self.net is not None and seats > self.net.cfg.seats:
+            raise ValueError(f"a {self.net.cfg.seats}-seat value head cannot search {seats} seats")
         root = self._reusable(sim)
         if root is None:
             root, _ = self._expand(sim)

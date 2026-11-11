@@ -3,11 +3,18 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
+import pytest
+from map_terrains import FIRE_ICE_1_ID, TERRAINS
 
+import bgai.training.extract as extract
+from bgai.arena.setups import clean_game_ids
+from bgai.engine.tm.board import board_from_terrain
 from bgai.training.dataset_build import build
+from bgai.training.encode_state import HEX_FEAT_DIM, MAX_SEATS
 from bgai.training.vocab import ENCODING_VERSION
 
 
@@ -24,11 +31,31 @@ def test_build_mini_dataset(tmp_path: Path) -> None:
 
     shard = np.load(tmp_path / manifest["shards"][0]["file"])
     n = shard["chosen"].shape[0]
-    assert shard["hex_planes"].shape == (n, 113, 17)
+    assert shard["hex_planes"].shape == (n, 113, HEX_FEAT_DIM)
     assert shard["cand_counts"].sum() == shard["cand_flat"].shape[0]
     assert (shard["chosen"] < shard["cand_counts"]).all()
     assert (shard["cand_counts"] >= 2).all()
-    assert shard["final_vps"].shape == (n, 4)
+    assert shard["final_vps"].shape == (n, MAX_SEATS) and not shard["final_vps"][:, 4].any()
+    assert manifest["unsupported_board_games"] == []
+
+
+def test_a_game_on_a_map_the_encoder_cannot_hold_is_skipped_and_listed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ids = list(clean_game_ids()[:3])
+    real = extract.load_setup
+    fire_ice_1 = board_from_terrain(tuple(TERRAINS[FIRE_ICE_1_ID]))
+
+    def load_setup(game_id: str, *args, **kwargs):
+        setup = real(game_id, *args, **kwargs)
+        return replace(setup, board=fire_ice_1) if game_id == ids[1] else setup
+
+    monkeypatch.setattr(extract, "load_setup", load_setup)
+    stats = build(tmp_path, game_ids=ids)
+    assert stats.unsupported_board_games == (ids[1],)
+    assert stats.failed_games == () and stats.record_count > 0
+    manifest = json.loads((tmp_path / "manifest.json").read_text())
+    assert manifest["unsupported_board_games"] == [ids[1]]
 
 
 def test_weight_power_sharpens_strength_weighting(tmp_path) -> None:

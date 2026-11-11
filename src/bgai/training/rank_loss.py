@@ -13,7 +13,8 @@ whose true shares differ, the predicted difference should carry the same
 sign, and the penalty decays smoothly as the correct gap widens -- so a
 confidently correct ordering scores better than a barely correct one,
 which matters because PUCT compares value gaps, not just their signs.
-Tied seats carry no ordering information and are masked out.
+Tied seats carry no ordering information and are masked out, and so is
+any pair with a slot the table leaves empty (``seat_mask``).
 """
 
 from __future__ import annotations
@@ -21,13 +22,30 @@ from __future__ import annotations
 import torch
 
 
+def _pair_mask(target: torch.Tensor, seat_mask: torch.Tensor | None) -> torch.Tensor:
+    """(batch, seats, seats): each unordered pair of present seats whose
+    true values differ, once."""
+    # upper triangle only -- never a seat with itself, and a pair counted
+    # both ways would cancel
+    seats = target.shape[-1]
+    triu = torch.triu(torch.ones(seats, seats, dtype=torch.bool, device=target.device), diagonal=1)
+    mask = triu.unsqueeze(0) & (target.unsqueeze(2) != target.unsqueeze(1))
+    if seat_mask is not None:
+        mask = mask & seat_mask.unsqueeze(2) & seat_mask.unsqueeze(1)
+    return mask
+
+
 def pairwise_rank_loss(
-    predicted: torch.Tensor, target: torch.Tensor, winner_pair_weight: float = 1.0
+    predicted: torch.Tensor,
+    target: torch.Tensor,
+    winner_pair_weight: float = 1.0,
+    seat_mask: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Mean pairwise logistic ranking loss.
 
-    ``predicted``/``target`` are ``(batch, seats)``. Returns a scalar
-    averaged over rows, with each row averaged over its own unmasked
+    ``predicted``/``target`` are ``(batch, seats)``; ``seat_mask`` (bool,
+    same shape) marks the slots that hold a seat, None for all. Returns a
+    scalar averaged over rows, with each row averaged over its own unmasked
     pairs, so rows with many ties do not quietly dominate the batch.
 
     ``winner_pair_weight`` > 1 up-weights every pair involving the row's
@@ -41,13 +59,8 @@ def pairwise_rank_loss(
     pred_diff = predicted.unsqueeze(2) - predicted.unsqueeze(1)
     true_diff = target.unsqueeze(2) - target.unsqueeze(1)
 
-    # upper triangle only -- each unordered pair once, never a seat with
-    # itself, or every pair would be counted twice and cancel
     seats = predicted.shape[-1]
-    triu = torch.triu(
-        torch.ones(seats, seats, dtype=torch.bool, device=predicted.device), diagonal=1
-    )
-    mask = triu.unsqueeze(0) & (true_diff != 0)
+    mask = _pair_mask(target, seat_mask)
 
     # sign of the true ordering; loss is softplus(-sign * predicted_gap),
     # which is 0 for a confidently correct gap and grows linearly when wrong
@@ -70,7 +83,7 @@ def pairwise_rank_loss(
 
 
 def ordering_stats(
-    predicted: torch.Tensor, target: torch.Tensor
+    predicted: torch.Tensor, target: torch.Tensor, seat_mask: torch.Tensor | None = None
 ) -> dict[str, int]:
     """Counts for the ordering accuracy MCTS actually consumes.
 
@@ -86,15 +99,13 @@ def ordering_stats(
     rank fine-tune did.
     """
     with torch.no_grad():
-        winner = int((predicted.argmax(dim=-1) == target.argmax(dim=-1)).sum())
+        ranked = predicted
+        if seat_mask is not None:
+            ranked = predicted.masked_fill(~seat_mask, float("-inf"))
+        winner = int((ranked.argmax(dim=-1) == target.argmax(dim=-1)).sum())
         pred_diff = predicted.unsqueeze(2) - predicted.unsqueeze(1)
         true_diff = target.unsqueeze(2) - target.unsqueeze(1)
-        seats = predicted.shape[-1]
-        triu = torch.triu(
-            torch.ones(seats, seats, dtype=torch.bool, device=predicted.device),
-            diagonal=1,
-        )
-        mask = triu.unsqueeze(0) & (true_diff != 0)
+        mask = _pair_mask(target, seat_mask)
         agree = (torch.sign(pred_diff) == torch.sign(true_diff)) & mask
         return {
             "winner_correct": winner,

@@ -7,6 +7,7 @@ import pytest
 
 from bgai.data.ledger_parser import Kind
 from bgai.engine.tm.replay import replay_game
+from bgai.training.encode_state import MAX_SEATS
 
 
 @pytest.fixture(scope="module")
@@ -52,7 +53,7 @@ def test_extract_game_chosen_index_invariant(dfs) -> None:
         assert rec.candidates.shape[1] == 12
         assert rec.season == 10 and rec.division == 1
         assert rec.period == 24_180 and rec.weight == 1.0
-        assert rec.final_vps.shape == (4,)
+        assert rec.final_vps.shape == (MAX_SEATS,) and rec.final_vps[4] == 0
     # mover-relative final VPs: seat 0 of the first record is the game's
     # first setup mover; sum of any record's final_vps is the game total
     total = sum(rec.final_vps.sum() for rec in records[:1])

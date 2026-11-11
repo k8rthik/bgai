@@ -6,7 +6,9 @@ Each shard is a compressed npz holding a fixed number of games' decision
 records, with ragged candidate sets stored flat plus an offsets array.
 ``manifest.json`` records the encoding version, per-shard counts, the
 train/val season boundary, and the division sample weights -- the loader
-refuses shards whose version doesn't match the code.
+refuses shards whose version doesn't match the code. Games on a map the
+encoder has no rows for (``vocab.UnsupportedBoard``) are skipped and listed
+under ``unsupported_board_games``.
 """
 
 from __future__ import annotations
@@ -28,7 +30,7 @@ from bgai.training.provenance import (
     build_provenance,
     val_period_min,
 )
-from bgai.training.vocab import ENCODING_VERSION, SHARD_FORMAT
+from bgai.training.vocab import ENCODING_VERSION, SHARD_FORMAT, UnsupportedBoard
 
 GAMES_PER_SHARD = 200
 
@@ -44,6 +46,7 @@ class ShardStats:
     val_records: int
     unmatched: int
     failed_games: tuple[str, ...]
+    unsupported_board_games: tuple[str, ...] = ()
 
 
 def pack_records(records: list[DecisionRecord]) -> dict[str, np.ndarray]:
@@ -103,6 +106,7 @@ def build(
     shards: list[dict[str, object]] = []
     unmatched_total = 0
     failed: list[str] = []
+    unsupported: list[str] = []
     train_total = val_total = 0
 
     for shard_index, start in enumerate(range(0, len(game_ids), GAMES_PER_SHARD)):
@@ -116,6 +120,9 @@ def build(
                 game_records, unmatched = extract_game(
                     game_id, moves_df, deltas_df, meta_df, provenance=provenance[game_id]
                 )
+            except UnsupportedBoard:
+                unsupported.append(game_id)
+                continue
             except Exception as exc:  # a game that cannot replay is data noise, not fatal
                 failed.append(f"{game_id}: {type(exc).__name__}: {exc}")
                 continue
@@ -146,6 +153,7 @@ def build(
         "unmatched_commands": unmatched_total,
         "uncatalogued_games": uncatalogued,
         "failed_games": failed,
+        "unsupported_board_games": unsupported,
     }
     name = "manifest.json" if part is None else f"manifest.part{part[0]}.json"
     (out_dir / name).write_text(json.dumps(manifest, indent=2), encoding="utf-8")
@@ -156,11 +164,12 @@ def build(
         val_records=val_total,
         unmatched=unmatched_total,
         failed_games=tuple(failed),
+        unsupported_board_games=tuple(unsupported),
     )
 
 
 _SUMMED = ("record_count", "train_records", "val_records", "unmatched_commands")
-_CONCATENATED = ("shards", "uncatalogued_games", "failed_games")
+_CONCATENATED = ("shards", "uncatalogued_games", "failed_games", "unsupported_board_games")
 
 
 def merge_parts(out_dir: Path) -> dict[str, object]:
@@ -208,7 +217,8 @@ def main(argv: list[str] | None = None) -> None:
     print(
         f"{stats.shard_count} shards, {stats.record_count} records "
         f"({stats.train_records} train / {stats.val_records} val), "
-        f"{stats.unmatched} unmatched commands, {len(stats.failed_games)} failed games"
+        f"{stats.unmatched} unmatched commands, {len(stats.failed_games)} failed games, "
+        f"{len(stats.unsupported_board_games)} on unsupported maps"
     )
     for failure in stats.failed_games[:10]:
         print("  failed:", failure)

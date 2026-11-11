@@ -19,6 +19,7 @@ import torch
 from torch.utils.data import Dataset
 
 from bgai.training.encode_move import MOVE_FIELDS
+from bgai.training.encode_state import present_seats
 from bgai.training.model import final_economy_target
 from bgai.training.provenance import NO_SEASON
 from bgai.training.vocab import ENCODING_VERSION, SHARD_FORMAT
@@ -86,7 +87,7 @@ class ImitationDataset(Dataset):
                 f"shards are format v{manifest.get('shard_format', 1)}, code is "
                 f"v{SHARD_FORMAT} -- they lack per-record fields the loader reads "
                 f"(period/weight from v2, mover_mu from v3, vp_to_come/final_towns "
-                f"from v4); rebuild the dataset"
+                f"from v4, seat slots from v5); rebuild the dataset"
             )
         self.val_season_min = int(manifest["val_season_min"])
         self.val_period_min = int(manifest["val_period_min"])
@@ -145,19 +146,21 @@ class ImitationDataset(Dataset):
         end = int(shard["cand_offsets"][row + 1])
         final = shard["final_vps"][row].astype(np.float32)
         # value target: each seat's share of the table's final VP, so the
-        # head is scale-free and sums to 1 across the 4 mover-relative seats
+        # head is scale-free and sums to 1 across the mover-relative seats
         share = final / max(float(final.sum()), 1.0)
         to_come = shard["vp_to_come"][row].astype(np.float32) / VP_TO_COME_SCALE
         aux = np.concatenate([
             final_economy_target(final, shard["final_towns"][row].astype(np.float32)),
-            to_come.T.reshape(-1),  # source-major, like the head's layout
+            to_come.T,  # one block per source, like the head's layout
         ])
+        globals_ = shard["globals"][row]
         return {
             "hex_planes": torch.from_numpy(shard["hex_planes"][row].astype(np.float32)),
-            "globals": torch.from_numpy(shard["globals"][row].astype(np.float32)),
+            "globals": torch.from_numpy(globals_.astype(np.float32)),
             "candidates": torch.from_numpy(shard["cand_flat"][start:end].astype(np.int64)),
             "chosen": int(shard["chosen"][row]),
             "value": torch.from_numpy(share),
+            "seat_mask": torch.from_numpy(present_seats(globals_)),
             "aux": torch.from_numpy(aux),
             "weight": float(shard["weight"][row]) ** self.weight_power * self._skill(shard, row),
             "faction": int(shard["mover_faction"][row]),
@@ -191,6 +194,7 @@ def collate(batch: Sequence[dict[str, Any]]) -> dict[str, torch.Tensor]:
         "cand_mask": mask,
         "chosen": torch.tensor([b["chosen"] for b in batch], dtype=torch.long),
         "value": torch.stack([b["value"] for b in batch]),
+        "seat_mask": torch.stack([b["seat_mask"] for b in batch]),
         "aux": torch.stack([b["aux"] for b in batch]),
         "weight": torch.tensor([b["weight"] for b in batch], dtype=torch.float32),
         "faction": torch.tensor([b["faction"] for b in batch], dtype=torch.long),

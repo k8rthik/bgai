@@ -19,6 +19,10 @@ move embeddings) and the value head are shared and unchanged.
   graph alongside it. The graph's pooled summary is appended to the
   mlp's flat input, so the mlp still sees every raw feature (the hex
   replacements lost that) and the graph adds learned spatial context.
+
+Hex planes arrive cut to ``ModelConfig.hex_feat_dim`` columns. Rows are
+board cells (``vocab.hex_rows``), so the original map's adjacency is the
+graph of every map the encoder accepts.
 """
 
 from __future__ import annotations
@@ -30,15 +34,13 @@ import torch
 from torch import nn
 
 from bgai.engine.tm.board import base_board
-from bgai.training.encode_state import HEX_FEAT_DIM
+from bgai.training.encode_state import HEX_OWNER_OFFSET
 from bgai.training.vocab import HEXES
 
 if TYPE_CHECKING:
     from bgai.training.model import ModelConfig
 
 TORSOS = ("mlp", "resmlp", "hexgnn", "hexformer", "hybrid")
-_OWNER = slice(HEX_FEAT_DIM - 4, HEX_FEAT_DIM)
-"""Mover-relative owner one-hot columns of a hex-plane row."""
 
 
 @lru_cache(maxsize=1)
@@ -114,7 +116,7 @@ class _HexTokens(nn.Module):
     def __init__(self, cfg: ModelConfig) -> None:
         super().__init__()
         d = cfg.hex_dim
-        self.feat = nn.Linear(HEX_FEAT_DIM, d)
+        self.feat = nn.Linear(cfg.hex_feat_dim, d)
         self.pos = nn.Parameter(torch.randn(len(HEXES), d) * 0.02)
         self.ctx = nn.Sequential(nn.Linear(cfg.global_dim + cfg.faction_embed, d), nn.SiLU())
 
@@ -177,27 +179,29 @@ class HexSummary(nn.Module):
 
     ``depth`` rounds of residual mean-neighbour message passing over the
     static adjacency, then mean, max and per-owner mean pools (one per
-    mover-relative seat, from the planes' owner one-hot) through one
-    linear. Bridges are game state the hex planes do not carry, so the
-    graph has no bridge edges.
+    mover-relative seat column the planes' owner one-hot has at
+    ``hex_feat_dim``) through one linear. Bridges are game state the hex
+    planes do not carry, so the graph has no bridge edges.
     """
 
     def __init__(self, cfg: ModelConfig) -> None:
         super().__init__()
         d = cfg.hex_dim
-        self.feat = nn.Linear(HEX_FEAT_DIM, d)
+        self.owner = slice(HEX_OWNER_OFFSET, cfg.hex_feat_dim)
+        owners = cfg.hex_feat_dim - HEX_OWNER_OFFSET
+        self.feat = nn.Linear(cfg.hex_feat_dim, d)
         self.neighbours = _MeanNeighbours()
         self.layers = nn.ModuleList(
             nn.Sequential(nn.Linear(2 * d, d), nn.SiLU(), nn.Linear(d, d))
             for _ in range(cfg.depth)
         )
-        self.out = nn.Linear(6 * d, cfg.hex_summary)
+        self.out = nn.Linear((2 + owners) * d, cfg.hex_summary)
 
     def forward(self, hex_planes: torch.Tensor) -> torch.Tensor:
         h = self.feat(hex_planes)
         for layer in self.layers:
             h = h + layer(torch.cat([h, self.neighbours(h)], dim=-1))
-        owner = hex_planes[..., _OWNER]
+        owner = hex_planes[..., self.owner]
         per_owner = torch.einsum("bhs,bhd->bsd", owner, h) / owner.sum(1).clamp(min=1).unsqueeze(-1)
         return self.out(torch.cat([h.mean(1), h.amax(1), per_owner.flatten(1)], dim=-1))
 

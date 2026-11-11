@@ -4,6 +4,9 @@ Categorical fields use id 0 as the reserved null ("field absent");
 real vocabulary ids are offset by +1. ``target`` (the other faction in
 leech/decline) is encoded as a mover-relative seat id so the policy is
 seat-equivariant. n1/n2 are clamped raw amounts, not vocabulary ids.
+``loc``/``loc2`` are the hex's board-cell row (``vocab.hex_index``), the
+row the state encoder gives that hex, so a cell keeps its id on every map
+that shares the original map's cells.
 
 Field order (MOVE_FIELDS = 12):
   0 verb | 1 loc | 2 loc2 | 3 building | 4 tile | 5 cult | 6 color |
@@ -20,10 +23,10 @@ from bgai.training.vocab import (
     BUILDING_INDEX,
     COLOR_INDEX,
     CULT_INDEX,
-    HEX_INDEX,
     RESOURCE_INDEX,
     TILE_INDEX,
     VERB_INDEX,
+    hex_index,
     normalize_color,
 )
 
@@ -38,8 +41,9 @@ def _id(index: dict[str, int], key: str | None) -> int:
 def encode_move(cmd: ParsedCommand, state: GameState, faction: str) -> np.ndarray:
     out = np.zeros(MOVE_FIELDS, dtype=np.int16)
     out[0] = VERB_INDEX[cmd.verb] + 1
-    out[1] = _id(HEX_INDEX, cmd.loc)
-    out[2] = _id(HEX_INDEX, cmd.loc2)
+    cells = hex_index(state.setup.board)
+    out[1] = _id(cells, cmd.loc)
+    out[2] = _id(cells, cmd.loc2)
     out[3] = _id(BUILDING_INDEX, cmd.building)
     out[4] = _id(TILE_INDEX, cmd.tile)
     out[5] = _id(CULT_INDEX, cmd.cult)

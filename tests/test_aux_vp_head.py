@@ -11,6 +11,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import torch
+from selfplay_helpers import four_seats
 
 from bgai.agents.mcts import MCTSAgent
 from bgai.arena.driver import decision, new_game
@@ -19,10 +20,10 @@ from bgai.training.checkpoint_io import save_atomic
 from bgai.training.dataset import ImitationDataset
 from bgai.training.dataset_build import build
 from bgai.training.encode_move import MOVE_FIELDS, encode_move
-from bgai.training.encode_state import GLOBAL_DIM, HEX_FEAT_DIM, encode_state
+from bgai.training.encode_state import GLOBAL_DIM, HEX_FEAT_DIM, MAX_SEATS, encode_state
 from bgai.training.model import (
-    AUX_DIM_WITH_TO_COME,
-    AUX_FINAL_DIM,
+    AUX_BLOCKS,
+    AUX_FINAL_BLOCKS,
     ModelConfig,
     PolicyValueNet,
     model_config_from_checkpoint,
@@ -48,11 +49,13 @@ def shards(tmp_path_factory) -> Path:
 
 def test_tiny_build_has_the_rest_of_game_arrays(shards: Path) -> None:
     manifest = json.loads((shards / "manifest.json").read_text())
-    assert manifest["shard_format"] == SHARD_FORMAT == 4
+    assert manifest["shard_format"] == SHARD_FORMAT == 5
     shard = np.load(shards / manifest["shards"][0]["file"])
     n = shard["chosen"].shape[0]
-    assert shard["vp_to_come"].shape == (n, 4, 3) and shard["vp_to_come"].dtype == np.int16
-    assert shard["final_towns"].shape == (n, 4) and shard["final_towns"].dtype == np.int8
+    assert shard["vp_to_come"].shape == (n, MAX_SEATS, 3)
+    assert shard["vp_to_come"].dtype == np.int16
+    assert shard["final_towns"].shape == (n, MAX_SEATS) and shard["final_towns"].dtype == np.int8
+    assert not shard["vp_to_come"][:, 4].any() and not shard["final_towns"][:, 4].any()
     assert (shard["vp_to_come"] >= 0).all()
 
     ds = ImitationDataset(shards, "train")
@@ -60,12 +63,12 @@ def test_tiny_build_has_the_rest_of_game_arrays(shards: Path) -> None:
     shard_index, row = ds.index[0]
     raw = np.load(ds._files[shard_index])
     aux = item["aux"].numpy()
-    assert aux.shape == (AUX_DIM_WITH_TO_COME,)
-    np.testing.assert_allclose(aux[:4], raw["final_vps"][row] / 150.0, rtol=1e-6)
-    np.testing.assert_allclose(aux[4:8], raw["final_towns"][row] / 3.0, rtol=1e-6)
-    # then source-major blocks of 4 seats: score tile, town, total
-    expected = (raw["vp_to_come"][row] / VP_TO_COME_SCALE).T.reshape(-1)
-    np.testing.assert_allclose(aux[8:], expected, rtol=1e-6)
+    assert aux.shape == (AUX_BLOCKS, MAX_SEATS)
+    np.testing.assert_allclose(aux[0], raw["final_vps"][row] / 150.0, rtol=1e-6)
+    np.testing.assert_allclose(aux[1], raw["final_towns"][row] / 3.0, rtol=1e-6)
+    # then one block of seats per source: score tile, town, total
+    expected = (raw["vp_to_come"][row] / VP_TO_COME_SCALE).T
+    np.testing.assert_allclose(aux[2:], expected, rtol=1e-6)
 
 
 def _metrics(out: Path) -> list[dict]:
@@ -86,7 +89,7 @@ def test_aux_weight_trains_the_rest_of_game_head(shards: Path, tmp_path: Path) -
     ckpt = torch.load(out / "last.pt", weights_only=False)
     cfg = model_config_from_checkpoint(ckpt)
     assert cfg.aux_head and cfg.aux_vp_to_come
-    assert ckpt["model"]["aux_head.2.weight"].shape[0] == AUX_DIM_WITH_TO_COME
+    assert ckpt["model"]["aux_head.2.weight"].shape[0] == AUX_BLOCKS * MAX_SEATS
 
 
 def test_aux_weight_zero_builds_the_plain_net(shards: Path, tmp_path: Path) -> None:
@@ -147,8 +150,8 @@ def test_vp_weight_reads_the_final_vp_block_of_the_wide_head(tmp_path) -> None:
             torch.from_numpy(cand.astype(np.int64))[None],
             torch.ones((1, len(offer)), dtype=torch.bool),
         )
-    assert aux.shape == (1, AUX_DIM_WITH_TO_COME)
-    np.testing.assert_allclose(v1, v0 + 0.5 * aux[0, :4].numpy(), atol=1e-5)
+    assert aux.shape == (1, AUX_BLOCKS * MAX_SEATS)
+    np.testing.assert_allclose(v1, v0 + 0.5 * aux[0, :MAX_SEATS].numpy(), atol=1e-5)
 
 
 def test_self_play_finetunes_a_wide_imitation_base_on_its_final_block(tmp_path) -> None:
@@ -158,20 +161,21 @@ def test_self_play_finetunes_a_wide_imitation_base_on_its_final_block(tmp_path) 
     _saved(path, cfg)
     nets = load_trainable_nets(path, None, torch.device("cpu"))
     assert nets.model_cfg == cfg  # strict load, wide head kept
-    batch = {"hex_planes": torch.randn(3, 113, HEX_FEAT_DIM),
-             "globals": torch.randn(3, GLOBAL_DIM),
-             "faction": torch.randint(0, 14, (3,)),
-             "candidates": torch.randint(0, 7, (3, 4, MOVE_FIELDS)),
-             "cand_mask": torch.ones((3, 4), dtype=torch.bool),
-             "value": torch.full((3, 4), 0.25), "visits": torch.rand(3, 4) + 0.1,
-             "aux_target": torch.rand(3, AUX_FINAL_DIM)}
+    batch = four_seats({"hex_planes": torch.randn(3, 113, HEX_FEAT_DIM),
+                        "globals": torch.randn(3, GLOBAL_DIM),
+                        "faction": torch.randint(0, 14, (3,)),
+                        "candidates": torch.randint(0, 7, (3, 4, MOVE_FIELDS)),
+                        "cand_mask": torch.ones((3, 4), dtype=torch.bool),
+                        "value": torch.full((3, 4), 0.25), "visits": torch.rand(3, 4) + 0.1,
+                        "aux_target": torch.rand(3, AUX_FINAL_BLOCKS * 4)})
     nets.net.train()
     loss, parts = regularized_loss(nets.net, nets.frozen, batch, lambda_kl=1.0)
     loss.backward()
     grad = nets.net.aux_head[2].weight.grad
     assert parts["aux"] > 0
-    assert grad[:AUX_FINAL_DIM].abs().sum() > 0
-    assert grad[AUX_FINAL_DIM:].abs().sum() == 0
+    final = AUX_FINAL_BLOCKS * MAX_SEATS
+    assert grad[:final].abs().sum() > 0
+    assert grad[final:].abs().sum() == 0
 
 
 def test_aux_vp_to_come_needs_the_aux_head() -> None:

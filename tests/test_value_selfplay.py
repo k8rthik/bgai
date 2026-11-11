@@ -23,7 +23,8 @@ from bgai.arena.setups import sample_setup
 from bgai.arena.snapshot import vps
 from bgai.training.dataset import ImitationDataset, collate
 from bgai.training.dataset_build import build
-from bgai.training.model import ModelConfig, PolicyValueNet
+from bgai.training.encode_state import MAX_SEATS
+from bgai.training.model import AUX_BLOCKS, ModelConfig, PolicyValueNet
 from bgai.training.train import TrainConfig, _losses, train
 from bgai.training.vocab import ENCODING_VERSION
 from bgai.training.vp_to_come import VpLedger
@@ -106,7 +107,7 @@ def test_records_load_as_train_only_value_records(selfplay) -> None:
     assert all(item["weight"] == 0.0 for item in items)
     for item in items:
         assert 0 <= item["chosen"] < item["candidates"].shape[0]
-        assert item["aux"].shape == (20,)
+        assert item["aux"].shape == (AUX_BLOCKS, MAX_SEATS)
         assert torch.isclose(item["value"].sum(), torch.tensor(1.0))
     manifest = json.loads((selfplay / "manifest.json").read_text())
     assert manifest["selfplay"]["games"] == GAMES
@@ -154,10 +155,11 @@ def test_vp_to_come_matches_a_ledger_that_sees_every_engine_apply(ckpt) -> None:
         faction = traj.steps[i].faction
         order = seats[seats.index(faction):] + seats[: seats.index(faction)]
         expected = reference.targets(snaps[i], order, final)
-        assert np.array_equal(record.vp_to_come, expected)
+        assert np.array_equal(record.vp_to_come[:4], expected)
+        assert not record.vp_to_come[4:].any() and record.final_vps[4] == 0
         now = traj.steps[i].sim.game
-        assert list(record.vp_to_come[:, 2]) == [final[f] - now.factions[f].vp for f in order]
-        assert list(record.final_vps) == [final[f] for f in order]
+        assert list(record.vp_to_come[:4, 2]) == [final[f] - now.factions[f].vp for f in order]
+        assert list(record.final_vps[:4]) == [final[f] for f in order]
     assert any(r.vp_to_come[:, 0].any() for r in records)  # the round tiles paid out
 
 
