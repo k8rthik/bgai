@@ -57,6 +57,15 @@ def late_game(trail) -> SimState:
     return [s for s in trail if len(decision(s)[1]) >= 3][-3]
 
 
+def _counts(
+    decisions: int, rollouts: int, errors: int, switches: int, skipped: int = 0
+) -> dict[str, int]:
+    return {
+        "decisions": decisions, "rollouts": rollouts, "rollout_errors": errors,
+        "switches": switches, "skipped": skipped,
+    }
+
+
 def _choose(agent: RolloutAgent, sim: SimState) -> ParsedCommand:
     faction, offer = decision(sim)
     return agent.choose_sim(sim, faction, offer, random.Random(0))
@@ -93,14 +102,14 @@ def test_a_single_move_decision_makes_no_rollouts(net, monkeypatch) -> None:
     sim = new_game(sample_setup(table_setup_rng(0, 0)))
     faction, offer = decision(sim)
     assert agent.choose_sim(sim, faction, offer[:1], random.Random(0)) == offer[0]
-    assert agent.counters == {"decisions": 0, "rollouts": 0, "rollout_errors": 0, "switches": 0}
+    assert agent.counters == _counts(0, 0, 0, 0)
 
 
 def test_the_candidate_with_the_best_mean_is_played(net, late_game, monkeypatch) -> None:
     agent = RolloutAgent(net=net, cands=3, rollouts=2)
     _stub_rollouts(monkeypatch, late_game, [90, 110, 80, 130, 104, 104])
     assert _choose(agent, late_game) == _candidates(agent, late_game)[1]
-    assert agent.counters == {"decisions": 1, "rollouts": 6, "rollout_errors": 0, "switches": 1}
+    assert agent.counters == _counts(1, 6, 0, 1)
 
 
 def test_a_tie_goes_to_the_higher_prior(net, late_game, monkeypatch) -> None:
@@ -110,6 +119,50 @@ def test_a_tie_goes_to_the_higher_prior(net, late_game, monkeypatch) -> None:
     _stub_rollouts(monkeypatch, late_game, [110, 110, 120, 100, 110, 110])
     assert _choose(agent, late_game) == _candidates(agent, late_game)[0]
     assert agent.counters["switches"] == 1
+
+
+def test_a_confident_prior_is_played_without_rollouts_and_counted(
+    net, late_game, monkeypatch
+) -> None:
+    faction, offer = decision(late_game)
+    priors, _ = RolloutAgent(net=net)._policy._evaluate(late_game.game, faction, offer)
+    top = float(priors.max())
+
+    def fail(*_args):
+        raise AssertionError("rolled out a skipped decision")
+
+    monkeypatch.setattr(rollout, "play_outs", fail)
+    confident = RolloutAgent(net=net, cands=3, rollouts=2, skip_above=top)
+    made = confident.decide(late_game, faction, offer)
+    assert made.move == offer[int(priors.argmax())] == _choose(confident, late_game)
+    assert not made.rolled_out and not made.switched and made.means == ()
+    assert confident.counters == _counts(0, 0, 0, 0, skipped=2)
+
+    # just under the threshold the rollouts decide, here against the prior
+    _stub_rollouts(monkeypatch, late_game, [90, 90, 120, 120, 100, 100])
+    unsure = RolloutAgent(net=net, cands=3, rollouts=2, skip_above=min(1.0, top + 1e-3))
+    assert _choose(unsure, late_game) == _candidates(unsure, late_game)[1]
+    assert unsure.counters == _counts(1, 6, 0, 1)
+    with pytest.raises(ValueError, match="skip_above"):
+        RolloutAgent(net=net, skip_above=0.0)
+
+
+def test_the_decision_reports_what_the_rollouts_measured(net, late_game, monkeypatch) -> None:
+    faction, offer = decision(late_game)
+    agent = RolloutAgent(net=net, cands=3, rollouts=2)
+    priors, _ = agent._policy._evaluate(late_game.game, faction, offer)
+    dead = rollout.GameAborted("cap")
+    _stub_rollouts(monkeypatch, late_game, [90, 110, 80, dead, dead, dead])
+    made = agent.decide(late_game, faction, offer)
+    assert made.offer == offer and made.rolled_out
+    assert list(made.candidates) == rollout.top_candidates(priors, 3)
+    assert made.means[:2] == (100.0, 80.0) and made.means[2] != made.means[2]  # NaN
+    assert made.survivors == (2, 1, 0)
+    assert made.chosen == made.candidates[0] and not made.switched
+    assert made.move == offer[made.chosen] == _choose(agent, late_game)
+
+    forced = agent.decide(late_game, faction, offer[:1])
+    assert (forced.candidates, forced.chosen, forced.rolled_out) == ((0,), 0, False)
 
 
 def test_objectives_rank_the_same_rollouts_differently(net, late_game, monkeypatch) -> None:
@@ -138,7 +191,7 @@ def test_a_failed_rollout_is_dropped_and_counted(net, late_game, monkeypatch) ->
     agent = RolloutAgent(net=net, cands=2, rollouts=2)
     _stub_rollouts(monkeypatch, late_game, [100, 100, rollout.GameAborted("cap"), 140])
     assert _choose(agent, late_game) == _candidates(agent, late_game)[1]
-    assert agent.counters == {"decisions": 1, "rollouts": 4, "rollout_errors": 1, "switches": 1}
+    assert agent.counters == _counts(1, 4, 1, 1)
 
 
 def test_a_candidate_with_no_surviving_rollout_cannot_be_played(
@@ -188,9 +241,13 @@ def test_the_live_state_is_untouched_and_the_choice_repeats(net, late_game) -> N
 
 
 def test_the_spec_builds_the_agent(ckpt) -> None:
-    spec = f"rollout:ckpt={ckpt},cands=3,rollouts=5,temp=0.5,obj=mix,w=0.25,seed=9,explore=10"
+    spec = (
+        f"rollout:ckpt={ckpt},cands=3,rollouts=5,temp=0.5,obj=mix,w=0.25,seed=9,explore=10,"
+        f"skip=0.9"
+    )
     agent = _build_agents(spec)["rollout"]
     assert isinstance(agent, RolloutAgent)
+    assert agent.skip_above == 0.9
     assert (agent.cands, agent.rollouts, agent.temp, agent.obj, agent.w, agent.seed) == (
         3, 5, 0.5, "mix", 0.25, 9,
     )
@@ -201,6 +258,7 @@ def test_the_spec_builds_the_agent(ckpt) -> None:
         4, 8, 1.0, "vp", 1.0,
     )
     assert (default.seed, default.explore) == (0, rollout.ROLLOUT_EXPLORE)
+    assert default.skip_above == 1.0
 
 
 def test_lockstep_rollouts_each_report_their_own_game_and_repeat(net, trail, late_game) -> None:

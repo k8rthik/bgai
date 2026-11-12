@@ -90,6 +90,7 @@ def _build_net_agent(name: str, label: str, options: dict[str, object]) -> Agent
             obj=str(options.get("obj", "vp")),
             w=float(options.get("w", 1.0)),
             seed=int(options.get("seed", 0)),
+            skip_above=float(options.get("skip", 1.0)),
             device=device,
         )
     from bgai.agents.mcts import MCTSAgent

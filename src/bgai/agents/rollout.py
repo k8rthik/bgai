@@ -12,6 +12,7 @@ from __future__ import annotations
 import random
 from collections import Counter
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -202,6 +203,32 @@ OBJECTIVES: dict[str, Callable[[int, int, float], float]] = {
 """The mover's score for one finished rollout, from (own VP, table VP, ``w``)."""
 
 
+@dataclass(frozen=True)
+class RolloutDecision:
+    """One decision as ``RolloutAgent`` made it. Indices are into ``offer``."""
+
+    offer: tuple[ParsedCommand, ...]
+    candidates: tuple[int, ...]
+    """The moves considered, best prior first; the first is the prior argmax."""
+    means: tuple[float, ...]
+    """Each candidate's mean objective over its surviving rollouts, NaN when
+    none survived. Empty when no rollouts ran."""
+    survivors: tuple[int, ...]
+    """Rollouts per candidate that reached the end of the game."""
+    chosen: int
+    rolled_out: bool
+    """False for a forced move, a lone candidate and a skipped decision:
+    ``chosen`` is then the prior argmax."""
+
+    @property
+    def move(self) -> ParsedCommand:
+        return self.offer[self.chosen]
+
+    @property
+    def switched(self) -> bool:
+        return self.chosen != self.candidates[0]
+
+
 class RolloutAgent:
     """Plays the top-prior candidate whose rollouts end best for the mover.
 
@@ -212,12 +239,19 @@ class RolloutAgent:
     real choices at ``temp`` and plays argmax after; an ``explore`` of
     ``MAX_DECISIONS`` samples every choice to the end of the game.
 
+    A decision whose top prior is at least ``skip_above`` plays the prior
+    argmax without rollouts: above 0.9 rollouts gained +0.29 VP a decision
+    against +1.72 below 0.4. The default 1.0 never skips.
+
     Rollout ``j`` of a decision is seeded from ``(seed, setup game id,
     sim.decisions, j)``. ``sim.decisions`` is the driver's own per-game
     decision count, so the agent keeps no per-game state: one instance can
     hold every seat of a table and play table after table, and a game is
     reproducible from its setup and ``seed`` alone. The arena ``rng`` is
     not used.
+
+    ``policy`` shares an already loaded net between agents, so a generator
+    can seed one agent per game.
     """
 
     def __init__(
@@ -230,14 +264,18 @@ class RolloutAgent:
         explore: int = ROLLOUT_EXPLORE,
         obj: str = "vp",
         w: float = 1.0,
-        seed: int = 0,
+        seed: int | str = 0,
         device: str = "cpu",
         net: PolicyValueNet | None = None,
+        skip_above: float = 1.0,
+        policy: MCTSAgent | None = None,
     ) -> None:
         if obj not in OBJECTIVES:
             raise ValueError(f"unknown obj {obj!r} (available: {sorted(OBJECTIVES)})")
         if cands < 1 or rollouts < 1:
             raise ValueError(f"cands and rollouts must be >= 1, got {cands} and {rollouts}")
+        if not 0.0 < skip_above <= 1.0:
+            raise ValueError(f"skip_above must be in (0, 1], got {skip_above}")
         self.name = name
         self.cands = cands
         self.rollouts = rollouts
@@ -246,17 +284,21 @@ class RolloutAgent:
         self.obj = obj
         self.w = w
         self.seed = seed
+        self.skip_above = skip_above
         # the one loaded net: this decision's prior and every rollout's policy
-        self._policy = MCTSAgent(checkpoint_path, simulations=0, device=device, net=net)
+        self._policy = policy or MCTSAgent(
+            checkpoint_path, simulations=0, device=device, net=net
+        )
         self._counters: Counter[str] = Counter(
-            decisions=0, rollouts=0, rollout_errors=0, switches=0
+            decisions=0, rollouts=0, rollout_errors=0, switches=0, skipped=0
         )
 
     @property
     def counters(self) -> dict[str, int]:
         """Totals since construction: ``decisions`` judged by rollouts,
-        ``rollouts`` started, ``rollout_errors`` among them, and ``switches``
-        away from the prior argmax."""
+        ``rollouts`` started, ``rollout_errors`` among them, ``switches``
+        away from the prior argmax, and ``skipped`` decisions whose top
+        prior reached ``skip_above``."""
         return dict(self._counters)
 
     def choose(
@@ -274,12 +316,26 @@ class RolloutAgent:
     def choose_sim(
         self, sim: SimState, faction: str, offer: tuple[ParsedCommand, ...], rng: random.Random
     ) -> ParsedCommand:
+        return self.decide(sim, faction, offer).move
+
+    def decide(
+        self, sim: SimState, faction: str, offer: tuple[ParsedCommand, ...]
+    ) -> RolloutDecision:
+        """The move for ``faction`` at ``sim`` and how it was reached."""
+
+        def prior_move(picks: Sequence[int]) -> RolloutDecision:
+            return RolloutDecision(offer, tuple(picks), (), (), picks[0], rolled_out=False)
+
         if len(offer) == 1:
-            return offer[0]
+            return prior_move([0])
         priors, _value = self._policy._evaluate(sim.game, faction, offer)
         picks = top_candidates(priors, self.cands)
         if len(picks) == 1:
-            return offer[picks[0]]
+            return prior_move(picks)
+        # 1.0 never skips, even on a prior that saturates to exactly 1.0
+        if self.skip_above < 1.0 and priors[picks[0]] >= self.skip_above:
+            self._counters.update(skipped=1)
+            return prior_move(picks)
         finals = rollout_finals(
             self._policy,
             sim,
@@ -292,21 +348,27 @@ class RolloutAgent:
             seed=f"{self.seed}:{sim.game.setup.game_id}:{sim.decisions}",
         )
         score = OBJECTIVES[self.obj]
-        best, best_mean, errors = picks[0], -np.inf, 0
+        best, best_mean = picks[0], -np.inf
+        means: list[float] = []
+        survivors: list[int] = []
         for pick, row in zip(picks, finals, strict=True):
             scores = [
                 score(final[faction], sum(final.values()), self.w)
                 for final in row
                 if not isinstance(final, Exception)
             ]
-            errors += len(row) - len(scores)
+            mean = sum(scores) / len(scores) if scores else float("nan")
+            means.append(mean)
+            survivors.append(len(scores))
             # strict: an equal mean keeps the earlier, higher-prior candidate
-            if scores and (mean := sum(scores) / len(scores)) > best_mean:
+            if scores and mean > best_mean:
                 best, best_mean = pick, mean
         self._counters.update(
             decisions=1,
             rollouts=len(picks) * self.rollouts,
-            rollout_errors=errors,
+            rollout_errors=len(picks) * self.rollouts - sum(survivors),
             switches=int(best != picks[0]),
         )
-        return offer[best]
+        return RolloutDecision(
+            offer, tuple(picks), tuple(means), tuple(survivors), best, rolled_out=True
+        )
