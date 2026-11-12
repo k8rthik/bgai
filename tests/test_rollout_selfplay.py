@@ -232,6 +232,30 @@ def test_bad_agent_options_stop_the_run_before_it_plays(ckpt, tmp_path) -> None:
     assert not (tmp_path / "bad").exists()
 
 
+def test_a_plan_run_records_each_candidates_own_rollout_count(
+    ckpt, scripted, synthetic, tmp_path
+) -> None:
+    out = tmp_path / "staged"
+    base = ["--ckpt", str(ckpt), "--out", str(out), "--games", "1", "--skip", str(SKIP)]
+    rsp.main([*base, "--plan", "3x1+2x2"])
+    run = json.loads((out / "manifest.json").read_text())["selfplay"]
+    assert (run["plan"], run["cands"], run["rollouts"]) == ("3x1+2x2", None, None)
+    arrays = _arrays(out / "shard_00000.npz")
+    ends = np.cumsum(arrays["ro_counts"])
+    counts = {tuple(sorted(arrays["ro_n"][end - n : end])) for n, end in
+              zip(arrays["ro_counts"], ends, strict=True)}
+    # two-move decisions, when the game has any, roll both moves through both stages
+    assert {(1, 3, 3)} <= counts <= {(1, 3, 3), (3, 3)}
+    assert run["rollouts_played"] == int(arrays["ro_n"].sum())
+
+    # a flat run's stored config has no plan key, so runs from before plans resume
+    assert "plan" not in json.loads((synthetic / "manifest.json").read_text())["selfplay"]
+    with pytest.raises(SystemExit, match="--plan replaces"):
+        rsp.main([*base, "--plan", "3x1+2x2", "--cands", "3"])
+    with pytest.raises(SystemExit, match="plan stage"):
+        rsp.main([*base[:2], "--out", str(tmp_path / "bad"), "--games", "1", "--plan", "2x1+3x1"])
+
+
 def test_real_rollouts_finish_a_game_the_recorder_writes(ckpt) -> None:
     """Scripted finals up to the last decisions, then the real rollouts."""
     cfg = rsp.RunConfig(

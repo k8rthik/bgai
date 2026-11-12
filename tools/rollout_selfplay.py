@@ -24,7 +24,9 @@ targets are the finished game's, as in ``value_selfplay``. Each shard also
 stores what the rollouts measured, which ``ImitationDataset`` ignores:
 record ``r`` owns the next ``ro_counts[r]`` entries of ``ro_cand`` (offer
 index, best prior first), ``ro_mean`` (mean objective, NaN when no rollout
-survived) and ``ro_n`` (surviving rollouts).
+survived) and ``ro_n`` (surviving rollouts). Under ``--plan`` a candidate
+dropped after an early stage keeps the mean and count it was dropped on, so
+``ro_n`` differs between the candidates of one record.
 
 Game ``i`` is played by an agent seeded ``f"{seed}:{i}"`` on the setup
 ``selfplay_shards`` draws for it, so every game reproduces from
@@ -52,7 +54,13 @@ import numpy as np
 import torch
 
 from bgai.agents.mcts import MCTSAgent
-from bgai.agents.rollout import ROLLOUT_EXPLORE, RolloutAgent, RolloutDecision
+from bgai.agents.rollout import (
+    DEFAULT_CANDS,
+    DEFAULT_ROLLOUTS,
+    ROLLOUT_EXPLORE,
+    RolloutAgent,
+    RolloutDecision,
+)
 from bgai.arena.driver import SimState
 from bgai.arena.snapshot import vps
 from bgai.data.ledger_parser import ParsedCommand
@@ -75,8 +83,8 @@ class RunConfig:
     checkpoint_sha256: str
     seed: int
     games_per_shard: int
-    cands: int
-    rollouts: int
+    cands: int | None
+    rollouts: int | None
     temp: float
     explore: int
     obj: str
@@ -84,6 +92,22 @@ class RunConfig:
     skip: float
     policy_weight: float
     only_rollout_decisions: bool
+
+
+@dataclass(frozen=True)
+class StagedRunConfig(RunConfig):
+    """A ``--plan`` run, whose ``cands`` and ``rollouts`` are None. Its own
+    class so a flat run's stored config is the one written before plans
+    existed, and such a run still resumes."""
+
+    plan: str
+
+
+def allocation(cfg: RunConfig) -> dict[str, object]:
+    """The ``RolloutAgent`` options that say where ``cfg`` spends rollouts."""
+    if isinstance(cfg, StagedRunConfig):
+        return {"plan": cfg.plan}
+    return {"cands": cfg.cands, "rollouts": cfg.rollouts}
 
 
 class _Teacher:
@@ -118,7 +142,7 @@ def rollout_extra(decisions: list[RolloutDecision]) -> dict[str, np.ndarray]:
 
 def play_teacher_game(cfg: RunConfig, policy: MCTSAgent, i: int, setup: GameSetup) -> GameOutput:
     agent = RolloutAgent(
-        policy=policy, cands=cfg.cands, rollouts=cfg.rollouts, temp=cfg.temp,
+        policy=policy, **allocation(cfg), temp=cfg.temp,  # type: ignore[arg-type]
         explore=cfg.explore, obj=cfg.obj, w=cfg.w, skip_above=cfg.skip,
         seed=f"{cfg.seed}:{i}",
     )
@@ -168,8 +192,11 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--shard-games", type=int, default=5,
                         help="games per shard; a killed run loses at most this many per worker")
-    parser.add_argument("--cands", type=int, default=4)
-    parser.add_argument("--rollouts", type=int, default=8)
+    parser.add_argument("--cands", type=int, help=f"default {DEFAULT_CANDS}")
+    parser.add_argument("--rollouts", type=int, help=f"default {DEFAULT_ROLLOUTS}")
+    parser.add_argument("--plan",
+                        help="successive halving in place of --cands/--rollouts: 4x16+2x48 "
+                             "rolls 4 candidates 16 times, then the best 2 another 48")
     parser.add_argument("--temp", type=float, default=1.0)
     parser.add_argument("--explore", type=int, default=ROLLOUT_EXPLORE)
     parser.add_argument("--obj", default="vp")
@@ -188,12 +215,15 @@ def main(argv: list[str] | None = None) -> None:
     if args.policy_weight < 0:
         raise SystemExit("--policy-weight must be >= 0")
 
-    cfg = RunConfig(
+    if args.plan is not None and (args.cands is not None or args.rollouts is not None):
+        raise SystemExit("--plan replaces --cands and --rollouts: give one or the other")
+    staged = args.plan is not None
+    cfg = (StagedRunConfig if staged else RunConfig)(
         checkpoint_sha256=selfplay_shards.sha256(args.ckpt),
         seed=args.seed,
         games_per_shard=args.shard_games,
-        cands=args.cands,
-        rollouts=args.rollouts,
+        cands=None if staged else DEFAULT_CANDS if args.cands is None else args.cands,
+        rollouts=None if staged else DEFAULT_ROLLOUTS if args.rollouts is None else args.rollouts,
         temp=args.temp,
         explore=args.explore,
         obj=args.obj,
@@ -201,11 +231,11 @@ def main(argv: list[str] | None = None) -> None:
         skip=args.skip,
         policy_weight=args.policy_weight,
         only_rollout_decisions=args.only_rollout_decisions,
+        **({"plan": args.plan} if staged else {}),
     )
     try:  # reject bad agent options before any worker starts
         RolloutAgent(
-            policy=object(), cands=cfg.cands, rollouts=cfg.rollouts, obj=cfg.obj,  # type: ignore[arg-type]
-            skip_above=cfg.skip,
+            policy=object(), **allocation(cfg), obj=cfg.obj, skip_above=cfg.skip,  # type: ignore[arg-type]
         )
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc

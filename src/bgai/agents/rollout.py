@@ -30,6 +30,8 @@ MAX_DECISIONS = 5000
 ROLLOUT_EXPLORE = 10
 """Real choices each seat samples in a rollout before it plays argmax: the
 window ``tools/rollout_headroom.py`` measured the rollout gain with."""
+DEFAULT_CANDS = 4
+DEFAULT_ROLLOUTS = 8
 VP_SCALE = 150.0
 """The aux head's VP unit, which ``MCTSAgent.vp_weight`` mixes in too."""
 
@@ -164,12 +166,14 @@ def rollout_finals(
     temperature: float,
     explore: int,
     seed: str,
+    first: int = 0,
 ) -> list[list[FinalVps | Exception]]:
     """``[candidate][rollout]`` final VPs after playing ``offer[pick]`` from
     ``sim``, or the ``EngineError``/``GameAborted`` that ended that rollout.
 
-    Rollout ``j`` is seeded ``f"{seed}:{j}"`` for every candidate, so the
-    candidates of one decision are compared on common random numbers.
+    The rollouts are numbered from ``first``, and rollout ``j`` is seeded
+    ``f"{seed}:{j}"`` for every candidate, so the candidates of one decision
+    are compared on common random numbers, across calls too.
     ``sim`` is immutable and ``advance`` returns a new state, so the live
     game is never touched."""
     starts: list[Rollout] = []
@@ -182,7 +186,7 @@ def rollout_finals(
             continue
         starts.extend(
             (after, PriorPlayer(agent, temperature, explore), random.Random(f"{seed}:{j}"))
-            for j in range(rollouts)
+            for j in range(first, first + rollouts)
         )
     finals = iter(play_outs(agent, starts))
     return [
@@ -203,6 +207,41 @@ OBJECTIVES: dict[str, Callable[[int, int, float], float]] = {
 """The mover's score for one finished rollout, from (own VP, table VP, ``w``)."""
 
 
+Plan = tuple[tuple[int, int], ...]
+"""Stages of one decision's rollouts, each ``(candidates kept, rollouts each
+of them gets in this stage)``."""
+
+
+def parse_plan(text: str) -> Plan:
+    """``"4x16+2x48"`` -> ``((4, 16), (2, 48))``.
+
+    Every stage compares at least two candidates on at least one rollout,
+    and no stage keeps more candidates than the one before it."""
+    try:
+        plan = tuple(
+            (int(keep), int(count))
+            for keep, count in (stage.split("x") for stage in text.split("+"))
+        )
+    except ValueError:
+        raise ValueError(f"plan must be KxN stages joined by '+', got {text!r}") from None
+    for i, (keep, count) in enumerate(plan):
+        if keep < 2 or count < 1:
+            raise ValueError(f"plan stage {keep}x{count} needs K >= 2 and N >= 1 ({text!r})")
+        if i and keep > plan[i - 1][0]:
+            raise ValueError(f"plan stage {keep}x{count} keeps more than the stage before it")
+    return plan
+
+
+def _mean(scores: Sequence[float]) -> float:
+    return sum(scores) / len(scores) if scores else float("nan")
+
+
+def _ranked(picks: Sequence[int], scores: dict[int, list[float]]) -> list[int]:
+    """``picks`` with a finished rollout, best mean first. The sort is
+    stable, so an equal mean keeps the earlier, higher-prior candidate."""
+    return sorted((pick for pick in picks if scores[pick]), key=lambda pick: -_mean(scores[pick]))
+
+
 @dataclass(frozen=True)
 class RolloutDecision:
     """One decision as ``RolloutAgent`` made it. Indices are into ``offer``."""
@@ -214,7 +253,8 @@ class RolloutDecision:
     """Each candidate's mean objective over its surviving rollouts, NaN when
     none survived. Empty when no rollouts ran."""
     survivors: tuple[int, ...]
-    """Rollouts per candidate that reached the end of the game."""
+    """Rollouts per candidate that reached the end of the game. Under a
+    staged plan a candidate dropped early has fewer than one kept on."""
     chosen: int
     rolled_out: bool
     """False for a forced move, a lone candidate and a skipped decision:
@@ -239,6 +279,15 @@ class RolloutAgent:
     real choices at ``temp`` and plays argmax after; an ``explore`` of
     ``MAX_DECISIONS`` samples every choice to the end of the game.
 
+    ``plan`` replaces ``cands`` and ``rollouts`` with successive halving
+    (``parse_plan``): ``"4x16+2x48"`` gives the 4 highest priors 16
+    rollouts each, then the 2 with the best mean 48 more each, and plays
+    the better of those two by its mean over all 64. Later stages carry on
+    numbering the rollouts, so survivors stay on common random numbers and
+    nothing is played twice. A candidate with no finished rollout is never
+    kept, and the stages stop once fewer than two candidates are left.
+    ``cands=4,rollouts=8`` is the plan ``4x8``.
+
     A decision whose top prior is at least ``skip_above`` plays the prior
     argmax without rollouts: above 0.9 rollouts gained +0.29 VP a decision
     against +1.72 below 0.4. The default 1.0 never skips.
@@ -258,8 +307,8 @@ class RolloutAgent:
         self,
         checkpoint_path: Path | None = None,
         name: str = "rollout",
-        cands: int = 4,
-        rollouts: int = 8,
+        cands: int | None = None,
+        rollouts: int | None = None,
         temp: float = 1.0,
         explore: int = ROLLOUT_EXPLORE,
         obj: str = "vp",
@@ -269,16 +318,27 @@ class RolloutAgent:
         net: PolicyValueNet | None = None,
         skip_above: float = 1.0,
         policy: MCTSAgent | None = None,
+        plan: str | None = None,
     ) -> None:
         if obj not in OBJECTIVES:
             raise ValueError(f"unknown obj {obj!r} (available: {sorted(OBJECTIVES)})")
-        if cands < 1 or rollouts < 1:
-            raise ValueError(f"cands and rollouts must be >= 1, got {cands} and {rollouts}")
+        if plan is not None:
+            if cands is not None or rollouts is not None:
+                raise ValueError("plan replaces cands and rollouts: give one or the other")
+            self.plan = parse_plan(plan)
+        else:
+            cands = DEFAULT_CANDS if cands is None else cands
+            rollouts = DEFAULT_ROLLOUTS if rollouts is None else rollouts
+            if cands < 1 or rollouts < 1:
+                raise ValueError(f"cands and rollouts must be >= 1, got {cands} and {rollouts}")
+            self.plan = ((cands, rollouts),)
         if not 0.0 < skip_above <= 1.0:
             raise ValueError(f"skip_above must be in (0, 1], got {skip_above}")
         self.name = name
-        self.cands = cands
-        self.rollouts = rollouts
+        self.cands = self.plan[0][0]
+        """Candidates the first stage rolls out."""
+        self.rollouts = sum(count for _keep, count in self.plan)
+        """Rollouts a candidate kept through every stage gets."""
         self.temp = temp
         self.explore = explore
         self.obj = obj
@@ -336,39 +396,50 @@ class RolloutAgent:
         if self.skip_above < 1.0 and priors[picks[0]] >= self.skip_above:
             self._counters.update(skipped=1)
             return prior_move(picks)
-        finals = rollout_finals(
-            self._policy,
-            sim,
-            faction,
-            offer,
-            picks,
-            rollouts=self.rollouts,
-            temperature=self.temp,
-            explore=self.explore,
-            seed=f"{self.seed}:{sim.game.setup.game_id}:{sim.decisions}",
-        )
         score = OBJECTIVES[self.obj]
-        best, best_mean = picks[0], -np.inf
-        means: list[float] = []
-        survivors: list[int] = []
-        for pick, row in zip(picks, finals, strict=True):
-            scores = [
-                score(final[faction], sum(final.values()), self.w)
-                for final in row
-                if not isinstance(final, Exception)
-            ]
-            mean = sum(scores) / len(scores) if scores else float("nan")
-            means.append(mean)
-            survivors.append(len(scores))
-            # strict: an equal mean keeps the earlier, higher-prior candidate
-            if scores and mean > best_mean:
-                best, best_mean = pick, mean
+        scores: dict[int, list[float]] = {pick: [] for pick in picks}
+        alive, started, played = picks, 0, 0
+        for keep, count in self.plan:
+            if played:
+                kept = _ranked(alive, scores)[:keep]
+                # back in prior order, which is what breaks a tie in every stage
+                alive = [pick for pick in alive if pick in kept]
+                if len(alive) < 2:
+                    break
+            finals = rollout_finals(
+                self._policy,
+                sim,
+                faction,
+                offer,
+                alive,
+                rollouts=count,
+                temperature=self.temp,
+                explore=self.explore,
+                seed=f"{self.seed}:{sim.game.setup.game_id}:{sim.decisions}",
+                first=played,
+            )
+            for pick, row in zip(alive, finals, strict=True):
+                scores[pick].extend(
+                    score(final[faction], sum(final.values()), self.w)
+                    for final in row
+                    if not isinstance(final, Exception)
+                )
+            started += len(alive) * count
+            played += count
+        ranked = _ranked(alive, scores)
+        best = ranked[0] if ranked else picks[0]
+        survivors = tuple(len(scores[pick]) for pick in picks)
         self._counters.update(
             decisions=1,
-            rollouts=len(picks) * self.rollouts,
-            rollout_errors=len(picks) * self.rollouts - sum(survivors),
+            rollouts=started,
+            rollout_errors=started - sum(survivors),
             switches=int(best != picks[0]),
         )
         return RolloutDecision(
-            offer, tuple(picks), tuple(means), tuple(survivors), best, rolled_out=True
+            offer,
+            tuple(picks),
+            tuple(_mean(scores[pick]) for pick in picks),
+            survivors,
+            best,
+            rolled_out=True,
         )

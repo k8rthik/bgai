@@ -83,8 +83,9 @@ def _build_net_agent(name: str, label: str, options: dict[str, object]) -> Agent
         return RolloutAgent(
             checkpoint_path=_Path(str(checkpoint)),
             name=label,
-            cands=int(options.get("cands", 4)),
-            rollouts=int(options.get("rollouts", 8)),
+            cands=int(options["cands"]) if "cands" in options else None,
+            rollouts=int(options["rollouts"]) if "rollouts" in options else None,
+            plan=str(options["plan"]) if "plan" in options else None,
             temp=float(options.get("temp", 1.0)),
             explore=int(options.get("explore", ROLLOUT_EXPLORE)),
             obj=str(options.get("obj", "vp")),
