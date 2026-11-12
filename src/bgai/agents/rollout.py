@@ -26,8 +26,9 @@ from bgai.training.model import PolicyValueNet
 
 MAX_DECISIONS = 5000
 """``run_game``'s decision cap."""
-SAMPLE_WHOLE_ROLLOUT = MAX_DECISIONS
-"""An ``explore`` no seat can exhaust: every choice of a rollout is sampled."""
+ROLLOUT_EXPLORE = 10
+"""Real choices each seat samples in a rollout before it plays argmax: the
+window ``tools/rollout_headroom.py`` measured the rollout gain with."""
 VP_SCALE = 150.0
 """The aux head's VP unit, which ``MCTSAgent.vp_weight`` mixes in too."""
 
@@ -64,6 +65,16 @@ class PriorPlayer:
             return offer[0]
         # search() would re-enumerate the offer run_game already holds
         priors, _value = self.agent._evaluate(sim.game, faction, offer)
+        return self.pick(faction, offer, priors, rng)
+
+    def pick(
+        self,
+        faction: str,
+        offer: tuple[ParsedCommand, ...],
+        priors: np.ndarray,
+        rng: random.Random,
+    ) -> ParsedCommand:
+        """The move for a real choice whose ``priors`` are already known."""
         priors = priors.astype(np.float64)
         sample = self.temperature > 0 and self._choices[faction] < self.explore
         self._choices[faction] += 1
@@ -80,14 +91,65 @@ def top_candidates(priors: np.ndarray, count: int) -> list[int]:
     return [int(i) for i in np.argsort(-priors, kind="stable")[:count]]
 
 
-def play_out(sim: SimState, player: PriorPlayer, rng: random.Random) -> FinalVps:
-    """Final VPs after ``player`` plays every seat from ``sim`` to the end."""
+Rollout = tuple[SimState, PriorPlayer, random.Random]
+"""Where one rollout starts, who plays it, and its random stream."""
+
+
+def _next_choice(
+    sim: SimState,
+) -> tuple[SimState, tuple[str, tuple[ParsedCommand, ...]] | None]:
+    """``sim`` played through its forced moves, with the pending decision
+    that has a real choice, or None at the end of the game."""
     while (pending := decision(sim)) is not None:
         if sim.decisions >= MAX_DECISIONS:
             raise GameAborted(f"decision cap exceeded ({MAX_DECISIONS})")
-        faction, offer = pending
-        sim = advance(sim, player.choose_sim(sim, faction, offer, rng), current=pending)
-    return vps(sim.game)
+        if len(pending[1]) > 1:
+            return sim, pending
+        sim = advance(sim, pending[1][0], current=pending)
+    return sim, None
+
+
+def play_outs(agent: MCTSAgent, starts: Sequence[Rollout]) -> list[FinalVps | Exception]:
+    """Final VPs of every rollout in ``starts``, each played to the end by
+    its own player on every seat, or the ``EngineError``/``GameAborted``
+    that ended it.
+
+    The rollouts step in lockstep, so each step is one forward pass over
+    every rollout still facing a choice: evaluating positions is most of a
+    rollout's cost, and 32 of them take a quarter of the time in one pass
+    that they take one by one (1.9x on whole rollouts). Each rollout draws
+    only from its own ``rng``. A batched pass moves priors by ~1e-6, which
+    can break an exact tie between two moves differently than a single
+    pass does, so a rollout matches one played alone in distribution, not
+    move for move."""
+    results: list[FinalVps | Exception | None] = [None] * len(starts)
+    live = {i: sim for i, (sim, _player, _rng) in enumerate(starts)}
+    while live:
+        asking = []
+        for i in list(live):
+            try:
+                sim, pending = _next_choice(live[i])
+            except (EngineError, GameAborted) as exc:
+                results[i] = exc
+                del live[i]
+                continue
+            if pending is None:
+                results[i] = vps(sim.game)
+                del live[i]
+            else:
+                live[i] = sim
+                asking.append((i, pending))
+        if not asking:
+            break
+        evaluations = agent._evaluate_many([(live[i].game, *pending) for i, pending in asking])
+        for (i, pending), (priors, _value) in zip(asking, evaluations, strict=True):
+            _sim, player, rng = starts[i]
+            try:
+                live[i] = advance(live[i], player.pick(*pending, priors, rng), current=pending)
+            except EngineError as exc:
+                results[i] = exc
+                del live[i]
+    return results  # type: ignore[return-value]
 
 
 def rollout_finals(
@@ -109,22 +171,23 @@ def rollout_finals(
     candidates of one decision are compared on common random numbers.
     ``sim`` is immutable and ``advance`` returns a new state, so the live
     game is never touched."""
-    rows: list[list[FinalVps | Exception]] = []
+    starts: list[Rollout] = []
+    failed: dict[int, EngineError] = {}
     for pick in picks:
         try:
             after = advance(sim, offer[pick], current=(faction, offer))
         except EngineError as exc:
-            rows.append([exc] * rollouts)
+            failed[pick] = exc
             continue
-        row: list[FinalVps | Exception] = []
-        for j in range(rollouts):
-            player = PriorPlayer(agent, temperature, explore)
-            try:
-                row.append(play_out(after, player, random.Random(f"{seed}:{j}")))
-            except (EngineError, GameAborted) as exc:
-                row.append(exc)
-        rows.append(row)
-    return rows
+        starts.extend(
+            (after, PriorPlayer(agent, temperature, explore), random.Random(f"{seed}:{j}"))
+            for j in range(rollouts)
+        )
+    finals = iter(play_outs(agent, starts))
+    return [
+        [failed[pick]] * rollouts if pick in failed else [next(finals) for _ in range(rollouts)]
+        for pick in picks
+    ]
 
 
 def _share(vp: int, total: int) -> float:
@@ -145,8 +208,9 @@ class RolloutAgent:
     Each decision with a real choice takes the ``cands`` highest-prior
     moves and scores each by the mean ``obj`` over ``rollouts`` rollouts
     (``rollout_finals``). Ties, and decisions where no rollout survives,
-    go to the higher prior. ``explore`` is how many of each seat's next
-    real choices a rollout samples at ``temp`` before it plays argmax.
+    go to the higher prior. A rollout samples each seat's next ``explore``
+    real choices at ``temp`` and plays argmax after; an ``explore`` of
+    ``MAX_DECISIONS`` samples every choice to the end of the game.
 
     Rollout ``j`` of a decision is seeded from ``(seed, setup game id,
     sim.decisions, j)``. ``sim.decisions`` is the driver's own per-game
@@ -163,7 +227,7 @@ class RolloutAgent:
         cands: int = 4,
         rollouts: int = 8,
         temp: float = 1.0,
-        explore: int = SAMPLE_WHOLE_ROLLOUT,
+        explore: int = ROLLOUT_EXPLORE,
         obj: str = "vp",
         w: float = 1.0,
         seed: int = 0,

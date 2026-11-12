@@ -78,7 +78,7 @@ def _build_net_agent(name: str, label: str, options: dict[str, object]) -> Agent
             device=device,
         )
     if name == "rollout":
-        from bgai.agents.rollout import SAMPLE_WHOLE_ROLLOUT, RolloutAgent
+        from bgai.agents.rollout import ROLLOUT_EXPLORE, RolloutAgent
 
         return RolloutAgent(
             checkpoint_path=_Path(str(checkpoint)),
@@ -86,7 +86,7 @@ def _build_net_agent(name: str, label: str, options: dict[str, object]) -> Agent
             cands=int(options.get("cands", 4)),
             rollouts=int(options.get("rollouts", 8)),
             temp=float(options.get("temp", 1.0)),
-            explore=int(options.get("explore", SAMPLE_WHOLE_ROLLOUT)),
+            explore=int(options.get("explore", ROLLOUT_EXPLORE)),
             obj=str(options.get("obj", "vp")),
             w=float(options.get("w", 1.0)),
             seed=int(options.get("seed", 0)),

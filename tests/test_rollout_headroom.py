@@ -124,10 +124,10 @@ def test_argmax_rollouts_repeat_exactly(ckpt) -> None:
 
 
 def test_a_failed_rollout_drops_its_decision_and_counts_an_error(ckpt, monkeypatch) -> None:
-    def abort(*_args, **_kwargs):
-        raise rh.GameAborted("decision cap exceeded")
+    def abort(_agent, starts):
+        return [rh.GameAborted("decision cap exceeded")] * len(starts)
 
-    monkeypatch.setattr(rollout, "play_out", abort)
+    monkeypatch.setattr(rollout, "play_outs", abort)
     outcome = rh.evaluate_game(_config(ckpt), MCTSAgent(ckpt, simulations=0), 0)
     assert outcome.samples == () and len(outcome.errors) == 2
     summary = rh.summarize([outcome])
