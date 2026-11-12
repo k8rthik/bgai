@@ -32,21 +32,19 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import numpy as np
-from value_selfplay import (
-    EXPLORE_DECISIONS,
-    GameAborted,
-    PriorPlayer,
-    Step,
-    _load_agent,
-    play_game,
-    sample_positions,
-)
+from value_selfplay import EXPLORE_DECISIONS, Step, _load_agent, play_game, sample_positions
 
 from bgai.agents.mcts import MCTSAgent
-from bgai.arena.driver import SimState, advance, decision
+from bgai.agents.rollout import (
+    OBJECTIVES,
+    GameAborted,
+    PriorPlayer,
+    rollout_finals,
+    top_candidates,
+)
 from bgai.arena.series import table_setup_rng
 from bgai.arena.setups import sample_setup
-from bgai.arena.snapshot import decision_kind, vps
+from bgai.arena.snapshot import decision_kind
 from bgai.engine.tm.apply import EngineError
 from bgai.training.worker_env import pin_single_thread_env
 from bgai.training.worker_pool import shielded_pool
@@ -55,8 +53,6 @@ DEFAULT_CHECKPOINT = Path("data/checkpoints/arch/base_v7mu26_aux05/best.pt")
 BASE_TEMPERATURE = 1.0
 """``value_selfplay``'s ``--temperature`` default, which is also the default
 rollout temperature."""
-MAX_DECISIONS = 5000
-"""``run_game``'s decision cap."""
 
 
 @dataclass(frozen=True)
@@ -140,22 +136,6 @@ def rollout_gain(scores: np.ndarray) -> Gain:
 # -- rollouts -----------------------------------------------------------------
 
 
-def top_candidates(priors: np.ndarray, count: int) -> list[int]:
-    """Offer indices of the ``count`` highest priors, best first; ties keep
-    offer order, so index 0 is the move ``PriorPlayer`` plays at argmax."""
-    return [int(i) for i in np.argsort(-priors, kind="stable")[:count]]
-
-
-def play_out(sim: SimState, player: PriorPlayer, rng: random.Random) -> dict[str, int]:
-    """Final VPs after ``player`` plays every seat from ``sim`` to the end."""
-    while (pending := decision(sim)) is not None:
-        if sim.decisions >= MAX_DECISIONS:
-            raise GameAborted(f"decision cap exceeded ({MAX_DECISIONS})")
-        faction, offer = pending
-        sim = advance(sim, player.choose_sim(sim, faction, offer, rng), current=pending)
-    return vps(sim.game)
-
-
 def evaluate_decision(
     cfg: RolloutConfig, agent: MCTSAgent, game: int, index: int, step: Step
 ) -> DecisionSample:
@@ -163,18 +143,27 @@ def evaluate_decision(
     ``GameAborted`` if any candidate or rollout fails."""
     priors, _value = agent._evaluate(step.sim.game, step.faction, step.offer)
     picks = top_candidates(priors, cfg.candidates)
+    finals = rollout_finals(
+        agent,
+        step.sim,
+        step.faction,
+        step.offer,
+        picks,
+        rollouts=cfg.rollouts,
+        temperature=cfg.temperature,
+        explore=cfg.explore_decisions,
+        seed=f"{cfg.seed}:{game}:{index}",
+    )
+    share = OBJECTIVES["share"]
     vp_rows, share_rows = [], []
-    for pick in picks:
-        after = advance(step.sim, step.offer[pick], current=(step.faction, step.offer))
-        vp_row, share_row = [], []
-        for j in range(cfg.rollouts):
-            player = PriorPlayer(agent, cfg.temperature, cfg.explore_decisions)
-            final = play_out(after, player, random.Random(f"{cfg.seed}:{game}:{index}:{j}"))
-            total = sum(final.values())
-            vp_row.append(final[step.faction])
-            share_row.append(final[step.faction] / total if total else 0.0)
-        vp_rows.append(tuple(vp_row))
-        share_rows.append(tuple(share_row))
+    for row in finals:
+        for final in row:
+            if isinstance(final, Exception):
+                raise final
+        vp_rows.append(tuple(final[step.faction] for final in row))
+        share_rows.append(
+            tuple(share(final[step.faction], sum(final.values()), 0.0) for final in row)
+        )
     return DecisionSample(
         game=game,
         step=index,

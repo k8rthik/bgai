@@ -1,0 +1,228 @@
+"""RolloutAgent: candidates judged by full-game policy rollouts."""
+
+from __future__ import annotations
+
+import random
+from pathlib import Path
+
+import pytest
+import torch
+
+from bgai.agents import rollout
+from bgai.agents.rollout import RolloutAgent
+from bgai.arena.driver import SimState, advance, decision, new_game
+from bgai.arena.run import _build_agents
+from bgai.arena.series import table_setup_rng
+from bgai.arena.setups import sample_setup
+from bgai.data.ledger_parser import ParsedCommand
+from bgai.training.model import ModelConfig, PolicyValueNet
+from bgai.training.vocab import ENCODING_VERSION
+
+NET = ModelConfig(hidden=64, embed=32, move_hidden=32, dropout=0.0, aux_head=True)
+
+
+@pytest.fixture(scope="module")
+def net() -> PolicyValueNet:
+    torch.manual_seed(0)
+    return PolicyValueNet(NET)
+
+
+@pytest.fixture(scope="module")
+def ckpt(net, tmp_path_factory) -> Path:
+    path = tmp_path_factory.mktemp("ckpt") / "tiny.pt"
+    torch.save(
+        {"model": net.state_dict(), "encoding_version": ENCODING_VERSION,
+         "config": {"model_config": NET.__dict__}},
+        path,
+    )
+    return path
+
+
+@pytest.fixture(scope="module")
+def trail(net) -> list[SimState]:
+    """Every decision point of one argmax-policy game, in order."""
+    sim = new_game(sample_setup(table_setup_rng(0, 0)))
+    player = rollout.PriorPlayer(RolloutAgent(net=net)._policy, 0.0, 0)
+    trail = []
+    while (pending := decision(sim)) is not None:
+        trail.append(sim)
+        sim = advance(sim, player.choose_sim(sim, *pending, random.Random(0)), current=pending)
+    return trail
+
+
+@pytest.fixture(scope="module")
+def late_game(trail) -> SimState:
+    """A decision with 3+ moves near the end, so real rollouts are short."""
+    return [s for s in trail if len(decision(s)[1]) >= 3][-3]
+
+
+def _choose(agent: RolloutAgent, sim: SimState) -> ParsedCommand:
+    faction, offer = decision(sim)
+    return agent.choose_sim(sim, faction, offer, random.Random(0))
+
+
+def _candidates(agent: RolloutAgent, sim: SimState) -> list[ParsedCommand]:
+    faction, offer = decision(sim)
+    priors, _ = agent._policy._evaluate(sim.game, faction, offer)
+    return [offer[i] for i in rollout.top_candidates(priors, agent.cands)]
+
+
+def _stub_rollouts(monkeypatch, sim: SimState, mover_vps: list) -> None:
+    """Rollouts run candidate by candidate; each returns the next scripted
+    mover VP (or raises it) with every other seat on 100."""
+    faction, _ = decision(sim)
+    script = iter(mover_vps)
+
+    def play_out(_sim, _player, _rng):
+        vp = next(script)
+        if isinstance(vp, Exception):
+            raise vp
+        return {f: (vp if f == faction else 100) for f in sim.game.setup.factions}
+
+    monkeypatch.setattr(rollout, "play_out", play_out)
+
+
+def test_a_single_move_decision_makes_no_rollouts(net, monkeypatch) -> None:
+    def fail(*_args):
+        raise AssertionError("rolled out a forced move")
+
+    monkeypatch.setattr(rollout, "play_out", fail)
+    agent = RolloutAgent(net=net)
+    sim = new_game(sample_setup(table_setup_rng(0, 0)))
+    faction, offer = decision(sim)
+    assert agent.choose_sim(sim, faction, offer[:1], random.Random(0)) == offer[0]
+    assert agent.counters == {"decisions": 0, "rollouts": 0, "rollout_errors": 0, "switches": 0}
+
+
+def test_the_candidate_with_the_best_mean_is_played(net, late_game, monkeypatch) -> None:
+    agent = RolloutAgent(net=net, cands=3, rollouts=2)
+    _stub_rollouts(monkeypatch, late_game, [90, 110, 80, 130, 104, 104])
+    assert _choose(agent, late_game) == _candidates(agent, late_game)[1]
+    assert agent.counters == {"decisions": 1, "rollouts": 6, "rollout_errors": 0, "switches": 1}
+
+
+def test_a_tie_goes_to_the_higher_prior(net, late_game, monkeypatch) -> None:
+    agent = RolloutAgent(net=net, cands=3, rollouts=2)
+    _stub_rollouts(monkeypatch, late_game, [90, 90, 120, 100, 110, 110])
+    assert _choose(agent, late_game) == _candidates(agent, late_game)[1]
+    _stub_rollouts(monkeypatch, late_game, [110, 110, 120, 100, 110, 110])
+    assert _choose(agent, late_game) == _candidates(agent, late_game)[0]
+    assert agent.counters["switches"] == 1
+
+
+def test_objectives_rank_the_same_rollouts_differently(net, late_game, monkeypatch) -> None:
+    """Candidate 0 ends on 120 of 420 VP (share .29), candidate 1 on 60 of
+    120 (share .5): VP plays the first, share the second, and the mix
+    follows whichever its weight favours."""
+    faction, _ = decision(late_game)
+    seats = late_game.game.setup.factions
+    finals = [
+        {f: (120 if f == faction else 100) for f in seats},
+        {f: (60 if f == faction else 20) for f in seats},
+    ]
+
+    def played(**options) -> int:
+        script = iter(finals)
+        monkeypatch.setattr(rollout, "play_out", lambda *_args: next(script))
+        agent = RolloutAgent(net=net, cands=2, rollouts=1, **options)
+        return _candidates(agent, late_game).index(_choose(agent, late_game))
+
+    assert played(obj="vp") == 0
+    assert played(obj="share") == 1
+    assert played(obj="mix", w=0.1) == 1
+    assert played(obj="mix", w=1.0) == 0
+
+
+def test_a_failed_rollout_is_dropped_and_counted(net, late_game, monkeypatch) -> None:
+    agent = RolloutAgent(net=net, cands=2, rollouts=2)
+    _stub_rollouts(monkeypatch, late_game, [100, 100, rollout.GameAborted("cap"), 140])
+    assert _choose(agent, late_game) == _candidates(agent, late_game)[1]
+    assert agent.counters == {"decisions": 1, "rollouts": 4, "rollout_errors": 1, "switches": 1}
+
+
+def test_a_candidate_with_no_surviving_rollout_cannot_be_played(
+    net, late_game, monkeypatch
+) -> None:
+    agent = RolloutAgent(net=net, cands=3, rollouts=1)
+    dead = rollout.GameAborted("cap")
+    _stub_rollouts(monkeypatch, late_game, [dead, dead, 5])
+    assert _choose(agent, late_game) == _candidates(agent, late_game)[2]
+    _stub_rollouts(monkeypatch, late_game, [dead, dead, dead])
+    assert _choose(agent, late_game) == _candidates(agent, late_game)[0]
+    assert agent.counters["rollout_errors"] == 5
+
+
+def test_candidates_share_each_rollouts_seed_and_seeds_follow_the_agent_seed(
+    net, late_game, monkeypatch
+) -> None:
+    def draws(seed: int) -> list[list[float]]:
+        seen: list[float] = []
+
+        def play_out(sim, _player, rng):
+            seen.append(rng.random())
+            return dict.fromkeys(sim.game.setup.factions, 100)
+
+        monkeypatch.setattr(rollout, "play_out", play_out)
+        _choose(RolloutAgent(net=net, cands=3, rollouts=4, seed=seed), late_game)
+        return [seen[i : i + 4] for i in range(0, 12, 4)]
+
+    first = draws(0)
+    assert first[0] == first[1] == first[2] and len(set(first[0])) == 4
+    assert draws(0) == first
+    assert draws(1) != first
+
+
+def test_the_live_state_is_untouched_and_the_choice_repeats(net, late_game) -> None:
+    faction, offer = decision(late_game)
+    game = late_game.game
+    before = (late_game, dict(game.factions), game.round, game.phase, tuple(game.pending))
+    agent = RolloutAgent(net=net, cands=3, rollouts=3, seed=7)
+    choice = _choose(agent, late_game)
+    assert choice in offer
+    assert late_game.game is game
+    assert (late_game, dict(game.factions), game.round, game.phase, tuple(game.pending)) == before
+    assert decision(late_game) == (faction, offer)
+    assert _choose(RolloutAgent(net=net, cands=3, rollouts=3, seed=7), late_game) == choice
+    assert agent.counters["rollouts"] == 9 and agent.counters["rollout_errors"] == 0
+
+
+def test_the_spec_builds_the_agent(ckpt) -> None:
+    spec = f"rollout:ckpt={ckpt},cands=3,rollouts=5,temp=0.5,obj=mix,w=0.25,seed=9,explore=10"
+    agent = _build_agents(spec)["rollout"]
+    assert isinstance(agent, RolloutAgent)
+    assert (agent.cands, agent.rollouts, agent.temp, agent.obj, agent.w, agent.seed) == (
+        3, 5, 0.5, "mix", 0.25, 9,
+    )
+    assert agent.explore == 10
+
+    default = _build_agents(f"rollout:ckpt={ckpt}")["rollout"]
+    assert (default.cands, default.rollouts, default.temp, default.obj, default.w) == (
+        4, 8, 1.0, "vp", 1.0,
+    )
+    assert (default.seed, default.explore) == (0, rollout.SAMPLE_WHOLE_ROLLOUT)
+
+
+def test_an_unknown_objective_is_rejected(net, ckpt) -> None:
+    with pytest.raises(ValueError, match="unknown obj"):
+        RolloutAgent(net=net, obj="wins")
+    with pytest.raises(SystemExit, match="unknown obj"):
+        _build_agents(f"rollout:ckpt={ckpt},obj=wins")
+
+
+def test_the_end_of_a_game_plays_out_and_replays_from_its_seed(net, trail) -> None:
+    """The last 25 decisions through the arena's own loop: a whole game is
+    ~400 rollout decisions, minutes even on a tiny net."""
+
+    def play(seed: int) -> tuple[dict[str, int], dict[str, int]]:
+        agent = RolloutAgent(net=net, cands=2, rollouts=2, seed=seed)
+        sim = trail[-25]
+        while (pending := decision(sim)) is not None:
+            choice = agent.choose_sim(sim, *pending, random.Random(0))
+            sim = advance(sim, choice, current=pending)
+        return {f: sim.game.factions[f].vp for f in sim.game.setup.factions}, agent.counters
+
+    vps, counters = play(0)
+    assert counters["decisions"] > 5
+    assert counters["rollouts"] == 4 * counters["decisions"]
+    assert counters["rollout_errors"] == 0
+    assert play(0) == (vps, counters)

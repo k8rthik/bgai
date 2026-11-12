@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 import torch
 
+from bgai.agents import rollout
 from bgai.agents.mcts import MCTSAgent
 from bgai.training.model import ModelConfig, PolicyValueNet
 from bgai.training.vocab import ENCODING_VERSION
@@ -126,7 +127,7 @@ def test_a_failed_rollout_drops_its_decision_and_counts_an_error(ckpt, monkeypat
     def abort(*_args, **_kwargs):
         raise rh.GameAborted("decision cap exceeded")
 
-    monkeypatch.setattr(rh, "play_out", abort)
+    monkeypatch.setattr(rollout, "play_out", abort)
     outcome = rh.evaluate_game(_config(ckpt), MCTSAgent(ckpt, simulations=0), 0)
     assert outcome.samples == () and len(outcome.errors) == 2
     summary = rh.summarize([outcome])

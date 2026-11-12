@@ -29,7 +29,6 @@ import json
 import multiprocessing as mp
 import random
 import time
-from collections import Counter
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -37,6 +36,7 @@ import numpy as np
 import torch
 
 from bgai.agents.mcts import MCTSAgent
+from bgai.agents.rollout import GameAborted, PriorPlayer
 from bgai.arena.driver import SimState, advance
 from bgai.arena.series import table_setup_rng
 from bgai.arena.setups import sample_setup
@@ -97,10 +97,6 @@ class Trajectory:
     final: GameState
 
 
-class GameAborted(Exception):
-    """The arena recorded an error (engine rejection or decision cap)."""
-
-
 class _Recorder:
     """Seat wrapper that logs every decision ``run_game`` hands its agent."""
 
@@ -115,42 +111,6 @@ class _Recorder:
         choice = self.agent.choose_sim(sim, faction, offer, rng)
         self.steps.append(Step(sim, faction, offer, offer.index(choice)))
         return choice
-
-
-class PriorPlayer:
-    """Every seat of one game, played from the net's prior.
-
-    One ``MCTSAgent._evaluate`` per decision, the root expansion of a
-    search. Its argmax is the move ``MCTSAgent(simulations=1)`` plays,
-    since a lone PUCT descent from an unvisited root picks the top prior,
-    in half the time (measured 0.26 vs 0.51 s a game). Each seat's first
-    ``explore`` real choices
-    sample the prior at ``temperature`` instead; build one player per game.
-    """
-
-    name = "prior"
-
-    def __init__(self, agent: MCTSAgent, temperature: float, explore: int) -> None:
-        self.agent = agent
-        self.temperature = temperature
-        self.explore = explore
-        self._choices: Counter[str] = Counter()
-
-    def choose_sim(
-        self, sim: SimState, faction: str, offer: tuple[ParsedCommand, ...], rng: random.Random
-    ) -> ParsedCommand:
-        if len(offer) == 1:
-            return offer[0]
-        # search() would re-enumerate the offer run_game already holds
-        priors, _value = self.agent._evaluate(sim.game, faction, offer)
-        priors = priors.astype(np.float64)
-        sample = self.temperature > 0 and self._choices[faction] < self.explore
-        self._choices[faction] += 1
-        if not sample:
-            return offer[int(np.argmax(priors))]
-        # relative to the top prior, so a low temperature cannot underflow every weight
-        weights = (priors / priors.max()) ** (1.0 / self.temperature)
-        return rng.choices(offer, weights=weights.tolist())[0]
 
 
 def play_game(setup: GameSetup, player: PriorPlayer, rng: random.Random) -> Trajectory:
