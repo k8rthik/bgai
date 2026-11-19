@@ -25,7 +25,7 @@ _AGENT_FACTORIES = {"random": RandomAgent, "greedy": GreedyAgent}
 
 # net-backed agents are imported lazily: torch must not be a hard
 # dependency of the arena (see bgai.agents.__init__)
-_NET_AGENTS = frozenset({"imitation", "mcts"})
+_NET_AGENTS = frozenset({"imitation", "mcts", "rollout"})
 
 
 def _coerce(value: str) -> object:
@@ -75,6 +75,23 @@ def _build_net_agent(name: str, label: str, options: dict[str, object]) -> Agent
             checkpoint_path=_Path(str(checkpoint)),
             name=label,
             temperature=float(options.get("temperature", 0.0)),
+            device=device,
+        )
+    if name == "rollout":
+        from bgai.agents.rollout import ROLLOUT_EXPLORE, RolloutAgent
+
+        return RolloutAgent(
+            checkpoint_path=_Path(str(checkpoint)),
+            name=label,
+            cands=int(options["cands"]) if "cands" in options else None,
+            rollouts=int(options["rollouts"]) if "rollouts" in options else None,
+            plan=str(options["plan"]) if "plan" in options else None,
+            temp=float(options.get("temp", 1.0)),
+            explore=int(options.get("explore", ROLLOUT_EXPLORE)),
+            obj=str(options.get("obj", "vp")),
+            w=float(options.get("w", 1.0)),
+            seed=int(options.get("seed", 0)),
+            skip_above=float(options.get("skip", 1.0)),
             device=device,
         )
     from bgai.agents.mcts import MCTSAgent

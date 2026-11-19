@@ -5,8 +5,9 @@
 
 The first set is the base: the merged manifest keeps its train/val
 boundary, so the merged validation split is exactly the base's. Every
-later set must be train-only under that boundary (``value_selfplay``
-records are); a set with any record on the validation side is refused,
+later set must be train-only under that boundary (``value_selfplay`` and
+``rollout_selfplay`` records are); a set with any record on the validation
+side is refused,
 because those records would silently join validation. ``--out`` gets one
 relative symlink per set and a manifest whose shard paths go through
 them, so ``train.py --shards OUT`` reads every set in place. Rerunning

@@ -27,6 +27,7 @@ import multiprocessing as mp
 import random
 import sys
 import time
+from collections import Counter
 from functools import lru_cache
 from pathlib import Path
 
@@ -54,11 +55,18 @@ def _init(spec: str) -> None:
     _WORKER["agent"] = next(iter(agents.values()))
 
 
+def _counters(agent: object) -> dict[str, int]:
+    """Running totals an agent keeps about its own play (``RolloutAgent``
+    counts rollouts, errors and switches); empty for agents with none."""
+    return dict(getattr(agent, "counters", {}))
+
+
 def _play(args: tuple[int, int]) -> dict:
     seed, table = args
     setup = sample_setup(table_setup_rng(seed, table))
     agent = _WORKER["agent"]
     started = time.time()
+    before = _counters(agent)
     result = run_game(setup, {f: agent for f in setup.factions}, random.Random(f"{seed}:{table}"))
     return {
         "table": table,
@@ -67,6 +75,7 @@ def _play(args: tuple[int, int]) -> dict:
         "error": result.error,
         "decisions": result.decisions,
         "seconds": round(time.time() - started, 1),
+        "agent_counters": {k: v - before[k] for k, v in _counters(agent).items()},
     }
 
 
@@ -157,6 +166,9 @@ def summarize(run_payload: dict) -> dict:
         if len(paired) > 1 else math.nan
     )
     target = float(avgs.quantile(TARGET_PCT))
+    agent_counters: Counter[str] = Counter()
+    for g in run_payload["games"]:
+        agent_counters.update(g.get("agent_counters", {}))
     return {
         "label": run_payload.get("label"),
         "agent": run_payload["agent"],
@@ -172,6 +184,7 @@ def summarize(run_payload: dict) -> dict:
         "paired_se": round(d_se, 2),
         "human_players": avgs.len(),
         "human_p50": round(float(avgs.quantile(0.5)), 2),
+        "agent_counters": dict(agent_counters),
     }
 
 
