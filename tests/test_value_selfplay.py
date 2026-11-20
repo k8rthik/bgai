@@ -215,6 +215,26 @@ def test_merge_refuses_a_set_with_validation_records(human, selfplay, tmp_path) 
         merge_tool.merge(tmp_path / "bad", [selfplay, human])
 
 
+def test_a_repeated_set_is_sampled_that_many_times_more(human, selfplay, tmp_path) -> None:
+    out = tmp_path / "repeated"
+    merge_tool.main(["--out", str(out), str(human), str(selfplay), "--repeat", "selfplay=3"])
+    n_sp = GAMES * POSITIONS
+    assert len(ImitationDataset(out, "train")) == len(ImitationDataset(human, "train")) + 3 * n_sp
+    assert len(ImitationDataset(out, "val")) == len(ImitationDataset(human, "val"))
+    manifest = json.loads((out / "manifest.json").read_text())
+    assert manifest["train_records"] == len(ImitationDataset(human, "train")) + 3 * n_sp
+
+
+@pytest.mark.parametrize("repeat, message", [
+    ({"human": 2}, "not train-only sets"),
+    ({"nope": 2}, "not train-only sets"),
+    ({"selfplay": 0}, ">= 1"),
+])
+def test_merge_refuses_a_bad_repeat(human, selfplay, tmp_path, repeat, message) -> None:
+    with pytest.raises(SystemExit, match=message):
+        merge_tool.merge(tmp_path / "bad", [human, selfplay], repeat)
+
+
 def test_train_runs_on_the_merged_set(merged, tmp_path) -> None:
     last = train(TrainConfig(
         shards=merged, out=tmp_path / "run", epochs=5, batch_size=16, device="cpu",

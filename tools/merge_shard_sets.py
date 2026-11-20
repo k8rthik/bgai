@@ -12,6 +12,9 @@ because those records would silently join validation. ``--out`` gets one
 relative symlink per set and a manifest whose shard paths go through
 them, so ``train.py --shards OUT`` reads every set in place. Rerunning
 the same command rewrites the links and the manifest.
+
+``--repeat rollout_selfplay_v8=64`` lists that set's shards 64 times, so a
+small teacher set is sampled at a useful rate next to the human corpus.
 """
 
 from __future__ import annotations
@@ -19,7 +22,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import numpy as np
@@ -45,8 +48,12 @@ def _check_train_only(shard_dir: Path, manifest: dict, base: dict) -> None:
             )
 
 
-def merge(out: Path, sets: Sequence[Path]) -> dict:
-    """Write ``out/manifest.json`` over ``sets`` (base first) and return it."""
+def merge(out: Path, sets: Sequence[Path], repeat: Mapping[str, int] | None = None) -> dict:
+    """Write ``out/manifest.json`` over ``sets`` (base first) and return it.
+
+    ``repeat`` maps a train-only set's directory name to how many times its
+    shards are listed: ``ImitationDataset`` indexes shards by manifest
+    position, so a set listed K times is sampled K times as often."""
     if len(sets) < 2:
         raise SystemExit("need a base set and at least one set to merge into it")
     manifests = [_manifest(s) for s in sets]
@@ -58,6 +65,13 @@ def merge(out: Path, sets: Sequence[Path]) -> dict:
     names = [s.resolve().name for s in sets]
     if len(set(names)) != len(names):
         raise SystemExit(f"set directories need distinct names, got {names}")
+    repeat = dict(repeat or {})
+    unknown = sorted(set(repeat) - set(names[1:]))
+    if unknown:
+        raise SystemExit(f"--repeat names {unknown} are not train-only sets of {names[1:]}")
+    if any(k < 1 for k in repeat.values()):
+        raise SystemExit(f"--repeat counts must be >= 1, got {repeat}")
+    counts = [1] + [repeat.get(name, 1) for name in names[1:]]
     for shard_dir, manifest in zip(sets[1:], manifests[1:], strict=True):
         _check_train_only(shard_dir, manifest, base)
 
@@ -71,12 +85,13 @@ def merge(out: Path, sets: Sequence[Path]) -> dict:
         target = os.path.relpath(shard_dir.resolve(), out.resolve())
         link.symlink_to(target, target_is_directory=True)
 
-    extra = sum(m["record_count"] for m in manifests[1:])
+    extra = sum(m["record_count"] * k for m, k in zip(manifests[1:], counts[1:], strict=True))
     merged = {
         **base,
         "shards": [
             {**shard, "file": f"{name}/{shard['file']}"}
-            for name, manifest in zip(names, manifests, strict=True)
+            for name, manifest, k in zip(names, manifests, counts, strict=True)
+            for _ in range(k)
             for shard in manifest["shards"]
         ],
         "record_count": base["record_count"] + extra,
@@ -84,8 +99,8 @@ def merge(out: Path, sets: Sequence[Path]) -> dict:
         "val_records": base["val_records"],
         "sources": [
             {"name": name, "path": str(shard_dir), "shards": len(m["shards"]),
-             "records": m["record_count"]}
-            for name, shard_dir, m in zip(names, sets, manifests, strict=True)
+             "records": m["record_count"], "repeat": k}
+            for name, shard_dir, m, k in zip(names, sets, manifests, counts, strict=True)
         ],
     }
     tmp = out / "manifest.tmp"
@@ -98,10 +113,20 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("sets", type=Path, nargs="+", help="base set first, then train-only sets")
+    parser.add_argument("--repeat", action="append", default=[], metavar="NAME=K",
+                        help="list train-only set NAME (its directory name) K times, "
+                             "so it is sampled K times as often; repeatable")
     args = parser.parse_args(argv)
-    merged = merge(args.out, args.sets)
+    repeat: dict[str, int] = {}
+    for item in args.repeat:
+        name, sep, count = item.rpartition("=")
+        if not sep or not name or not count.isdigit():
+            raise SystemExit(f"--repeat takes NAME=K, got {item!r}")
+        repeat[name] = int(count)
+    merged = merge(args.out, args.sets, repeat)
     for source in merged["sources"]:
-        print(f"{source['name']}: {source['shards']} shards, {source['records']} records")
+        print(f"{source['name']}: {source['shards']} shards, {source['records']} records"
+              f" x{source['repeat']}")
     print(
         f"{args.out}: {len(merged['shards'])} shards, {merged['train_records']} train / "
         f"{merged['val_records']} val records"
