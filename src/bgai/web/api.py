@@ -22,6 +22,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from functools import cache
 from http import HTTPStatus
+from typing import Literal
 
 from bgai.agents import Agent, GreedyAgent, RandomAgent
 from bgai.engine.tm.setup import GameSetup
@@ -30,7 +31,7 @@ from bgai.play import opponent
 from bgai.play import table as play_table
 from bgai.play.table import PlayError, Table
 
-Status = str  # "idle" | "human" | "bot" | "over"
+Status = Literal["idle", "human", "bot", "over"]
 
 
 @dataclass(frozen=True)
@@ -154,7 +155,8 @@ def play(index: int, version: int | None = None) -> dict:
             f"the move was for {version}",
         )
     table = _pending_table()
-    offered = len(table.pending[1]) if table.pending else 0
+    assert table.pending is not None
+    offered = len(table.pending[1])
     if not 0 <= _integer(index, "index") < offered:
         raise PlayError(
             HTTPStatus.BAD_REQUEST, f"index {index} outside the offer (0..{offered - 1})"
