@@ -60,6 +60,10 @@ call("load_setups", await (await fetch("setups.json")).json());
 let view = call("new_game", null, "watch");
 ```
 
+In a worker, load Pyodide with `await import(".../pyodide.mjs")` from a module
+worker (`new Worker(url, {type: "module"})`): Pyodide 314 refuses classic
+workers and `importScripts`.
+
 Use `call_json`. Calling `api.play(...)` directly also works, but arguments
 then need `py.toPy`, results need `.toJs({dict_converter: Object.fromEntries})`,
 and a JS `null` arrives in Python as Pyodide's `JsNull`, not `None`.
@@ -70,8 +74,8 @@ Anything else that goes wrong is a bug and surfaces as a `PythonError`.
 Measured in node 26 with pyodide 314.0.8 (Python 3.14) on an M-series
 laptop: runtime start 1.3-1.5 s, engine import 0.21 s, 300 setups 8 ms, a
 whole 148-decision game with the greedy builtin 0.17 s, worst single call
-10 ms. The engine is not the slow part; run it in a worker only if a builtin
-agent ever gets expensive.
+10 ms. The engine is not the slow part; a worker keeps the 1-2 s runtime
+start off the page's main thread.
 
 ## API
 
