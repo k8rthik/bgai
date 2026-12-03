@@ -6,12 +6,17 @@ page owns the clock and the seats: it calls ``play`` for the human and for
 the bots alike, asking ``builtin_choose`` or a remote model (through
 ``opponent_request``) which candidate a bot wants. Single-move offers play
 themselves. Errors raise ``PlayError`` with a message fit to show.
+
+From JavaScript use ``call_json``: it takes the arguments and returns the
+result as JSON text, so no proxy conversion is involved (Pyodide turns a
+JS ``null`` into its own ``JsNull``, not ``None``, on the direct route).
 ``docs/web-play.md`` is the contract.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import random
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -197,3 +202,35 @@ def builtin_choose(name: str) -> int:
 
 def builtin_agents() -> list[dict]:
     return [{"id": name, "label": builtin.label} for name, builtin in BUILTINS.items()]
+
+
+CALLS: dict[str, Callable[..., object]] = {
+    f.__name__: f
+    for f in (
+        load_setups,
+        preview,
+        new_game,
+        view,
+        play,
+        undo,
+        opponent_request,
+        builtin_choose,
+        builtin_agents,
+        engine_id,
+    )
+}
+
+
+def call_json(name: str, args_json: str = "[]") -> str:
+    """The JavaScript bridge: call api function ``name`` with the JSON
+    array ``args_json`` as its arguments. Returns JSON text, either
+    ``{"ok": true, "result": ...}`` or, for a ``PlayError``,
+    ``{"ok": false, "error": "<message>", "status": <http-style code>}``.
+    Anything else that goes wrong is a bug and raises."""
+    try:
+        args = json.loads(args_json)
+        if name not in CALLS or not isinstance(args, list):
+            raise PlayError(HTTPStatus.BAD_REQUEST, f"no api call {name!r} with those arguments")
+        return json.dumps({"ok": True, "result": CALLS[name](*args)})
+    except PlayError as exc:
+        return json.dumps({"ok": False, "error": str(exc), "status": int(exc.code)})
