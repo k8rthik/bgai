@@ -145,22 +145,25 @@ def _split_specs(spec: str) -> list[str]:
     return specs
 
 
+def build_agent(spec: str) -> Agent:
+    """One agent from one spec string (``parse_spec``); the net-backed
+    ones import torch only here. Raises ``ValueError`` on a bad spec."""
+    name, label, options = parse_spec(spec)
+    if name in _NET_AGENTS:
+        return _build_net_agent(name, label, options)
+    return _AGENT_FACTORIES[name](name=label)
+
+
 def _build_agents(spec: str) -> dict[str, Agent]:
     agents: dict[str, Agent] = {}
     for one in _split_specs(spec):
         try:
-            name, label, options = parse_spec(one)
+            agent = build_agent(one)
         except ValueError as exc:
             raise SystemExit(str(exc)) from exc
-        if label in agents:
-            raise SystemExit(f"duplicate agent label {label!r} -- use name@label")
-        if name in _NET_AGENTS:
-            try:
-                agents[label] = _build_net_agent(name, label, options)
-            except ValueError as exc:
-                raise SystemExit(str(exc)) from exc
-        else:
-            agents[label] = _AGENT_FACTORIES[name](name=label)
+        if agent.name in agents:
+            raise SystemExit(f"duplicate agent label {agent.name!r} -- use name@label")
+        agents[agent.name] = agent
     if not agents:
         raise SystemExit("no agents given")
     return agents
