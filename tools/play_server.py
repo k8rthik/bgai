@@ -28,122 +28,38 @@ import random
 import threading
 import time
 import traceback
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass, replace
+from collections.abc import Callable
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Literal
 from urllib.parse import parse_qs, urlsplit
 
-from bgai.arena.driver import SimState, advance, decision, new_game
+from bgai.arena.driver import SimState
 from bgai.arena.setups import sample_setup
-from bgai.arena.snapshot import (
-    board_json,
-    decision_kind,
-    move_hexes,
-    move_string,
-    move_text,
-    setup_json,
-    state_json,
-    vps,
-)
 from bgai.data.ledger_parser import ParsedCommand
-from bgai.engine.tm.setup import GameSetup
-from bgai.engine.tm.tiles import TOWN_TILES
+from bgai.play import table as play_table
+from bgai.play.table import (
+    Offer,
+    PlayError,
+    Table,
+    candidates,
+    play,
+    position_view,
+    resolve_seat,
+    start,
+)
 
 UI = Path(__file__).resolve().parent / "play_ui" / "index.html"
 DEFAULT_CHECKPOINT = Path("data/checkpoints/arch/base_v4mu26_cos_240k_s11/best.pt")
 DEFAULT_SIMS = 1024
-LOG_TAIL = 60
 
-Offer = tuple[ParsedCommand, ...]
 Chooser = Callable[[SimState, str, Offer, random.Random], ParsedCommand]
 Status = Literal["idle", "human", "thinking", "over", "error"]
 
 
-class PlayError(Exception):
-    def __init__(self, code: HTTPStatus, message: str) -> None:
-        super().__init__(message)
-        self.code = code
-
-
-# -- one game, immutable -------------------------------------------------
-
-
-@dataclass(frozen=True)
-class Table:
-    """A game at a decision point. ``pending`` is ``decision(sim)``,
-    computed once; ``human`` is None in watch mode."""
-
-    seed: int
-    setup: GameSetup
-    human: str | None
-    sim: SimState
-    pending: tuple[str, Offer] | None
-    bridge_owner: Mapping[frozenset[str], str]
-    log: tuple[dict, ...]
-
-    @property
-    def human_to_move(self) -> bool:
-        """A real choice for the human; single-move offers play themselves."""
-        return (
-            self.pending is not None and self.pending[0] == self.human and len(self.pending[1]) > 1
-        )
-
-
-def start(seed: int, setup: GameSetup, human: str | None) -> Table:
-    sim = new_game(setup)
-    return Table(seed, setup, human, sim, decision(sim), {}, ())
-
-
-def play(table: Table, index: int, think_s: float | None = None) -> Table:
-    """``table`` after the pending faction plays candidate ``index``."""
-    assert table.pending is not None
-    faction, offer = table.pending
-    choice = offer[index]
-    sim = advance(table.sim, choice, table.pending)
-    built = dict.fromkeys(sim.game.bridges - table.sim.game.bridges, faction)
-    entry = {
-        "i": table.sim.decisions,
-        "round": table.sim.game.round,
-        "faction": faction,
-        "kind": decision_kind(table.sim),
-        "text": move_text(choice),
-        "move": move_string(choice),
-        "hexes": move_hexes(choice),
-        "bot": faction != table.human,
-        "forced": len(offer) == 1,
-        "vp_gain": sim.game.factions[faction].vp - table.sim.game.factions[faction].vp,
-        "think_s": None if think_s is None else round(think_s, 3),
-    }
-    return replace(
-        table,
-        sim=sim,
-        pending=decision(sim),
-        bridge_owner={**table.bridge_owner, **built},
-        log=(*table.log, entry),
-    )
-
-
-def resolve_seat(setup: GameSetup, seat: object) -> str | None:
-    if seat is None:
-        return setup.factions[0]
-    if seat == "watch":
-        return None
-    if isinstance(seat, int) and 0 <= seat < len(setup.factions):
-        return setup.factions[seat]
-    if isinstance(seat, str) and seat in setup.factions:
-        return seat
-    raise PlayError(
-        HTTPStatus.BAD_REQUEST,
-        f"seat must be one of {list(setup.factions)}, a seat index 0-3, or 'watch'",
-    )
-
-
 def preview(seed: int) -> dict:
-    setup = sample_setup(random.Random(seed))
-    return {"seed": seed, "game_id": setup.game_id, **setup_json(setup, TOWN_TILES)}
+    return play_table.preview(seed, sample_setup(random.Random(seed)))
 
 
 # -- the session: one game, one bot thread -------------------------------
@@ -258,51 +174,22 @@ class Session:
             version, error, can_undo = self._version, self._error, bool(self._history)
         if table is None:
             return {"status": status, "version": version}
-        game = table.sim.game
-        faction, offer = table.pending or (None, ())
         thinks = [e["think_s"] for e in table.log if e["think_s"] is not None]
+        position = position_view(table)
         return {
             "status": status,
             "version": version,
             "error": error,
-            "game": {
-                "seed": table.seed,
-                "game_id": table.setup.game_id,
-                "human": table.human,
-                **setup_json(table.setup, TOWN_TILES),
-            },
-            "board": BOARD,
-            "round": game.round,
-            "phase": game.phase.value,
-            "to_move": faction,
-            "kind": decision_kind(table.sim) if faction else None,
-            "state": state_json(game, table.bridge_owner),
-            "vp": vps(game),
-            "candidates": [
-                {
-                    "index": i,
-                    "verb": m.verb,
-                    "move": move_string(m),
-                    "text": move_text(m),
-                    "hexes": move_hexes(m),
-                }
-                for i, m in enumerate(offer)
-            ]
-            if status == "human"
-            else [],
-            "log": list(table.log[-LOG_TAIL:]),
-            "log_total": len(table.log),
+            **position,
+            "candidates": candidates(table) if status == "human" else [],
             "can_undo": can_undo,
             "bot_time": {
                 "n": len(thinks),
                 "mean_s": round(sum(thinks) / len(thinks), 3) if thinks else None,
                 "max_s": max(thinks, default=None),
             },
-            "final_vp": vps(game) if status == "over" else None,
+            "final_vp": position["final_vp"] if status == "over" else None,
         }
-
-
-BOARD = board_json()
 
 
 # -- HTTP ------------------------------------------------------------------
