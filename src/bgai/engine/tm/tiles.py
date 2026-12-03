@@ -406,3 +406,16 @@ _SCORE_RAW: dict[str, dict[str, object]] = {
 SCORE_TILES: dict[str, ScoringTile] = {
     name: ScoringTile.from_snellman(raw) for name, raw in _SCORE_RAW.items()
 }
+
+
+def score_tile_id(tile: ScoringTile) -> str:
+    """The ``SCORE_TILES`` name of a tile, matched on what the rules read
+    (the display strings are not part of a tile's identity)."""
+
+    def shape(t: ScoringTile) -> tuple:
+        return (t.cult, t.req, t.vp_mode, t.vp, t.cult_income)
+
+    for name, ref in SCORE_TILES.items():
+        if shape(ref) == shape(tile):
+            return name
+    raise ValueError(f"not a known scoring tile: {tile!r}")

@@ -24,7 +24,7 @@ from bgai.engine.tm.tiles import (
     POWER_ACTIONS,
     SCORE_TILES,
     TOWN_TILES,
-    ScoringTile,
+    score_tile_id,
 )
 
 BUILDING_NAMES = {
@@ -74,13 +74,6 @@ def _gains(mapping: Mapping[str, int]) -> str:
     return " ".join(
         f"+{n} {GAIN_LABELS.get(k, k)}" for k, n in mapping.items() if GAIN_LABELS.get(k, k)
     )
-
-
-def score_tile_id(tile: ScoringTile) -> str:
-    def shape(t: ScoringTile) -> tuple:
-        return (t.cult, t.req, t.vp_mode, t.vp, t.cult_income)
-
-    return next(name for name, ref in SCORE_TILES.items() if shape(ref) == shape(tile))
 
 
 def score_tile_text(name: str) -> str:
