@@ -16,8 +16,6 @@ from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
 
-import polars as pl
-
 from bgai.engine.tm.setup import GameSetup, load_setup
 
 _DEFAULT_RAW_DIR = Path("data/raw/games")
@@ -43,6 +41,8 @@ def parsed_corpus_ids(moves_path: Path = _DEFAULT_MOVES) -> frozenset[str]:
     breaks reproducibility of the pinned Phase 4/5 gates. The parsed
     dataset is the stable definition, so everything downstream keys off it.
     """
+    import polars as pl
+
     return frozenset(pl.read_parquet(moves_path, columns=["game_id"])["game_id"].unique())
 
 

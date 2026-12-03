@@ -75,7 +75,7 @@ from typing import Any
 
 import polars as pl
 
-from bgai.data.ledger_parser import Kind, ParsedCommand
+from bgai.data.ledger_parser import COMMAND_FIELDS, Kind, ParsedCommand
 from bgai.engine.tm.apply import apply
 from bgai.engine.tm.round_flow import (
     advance_turn,
@@ -142,12 +142,6 @@ class ReplayResult:
 # Row reconstruction: moves.parquet record -> ParsedCommand
 # --------------------------------------------------------------------------
 
-_COMMAND_FIELDS = (
-    "loc", "loc2", "building", "tile", "cult", "color", "target", "reason",
-    "res1", "res2", "n1", "n2",
-)
-
-
 def _reconstruct_raw(rec: dict[str, Any]) -> str:
     """``moves.parquet`` doesn't carry the original ledger text -- this
     rebuilds a readable stand-in from the parsed fields, used only for
@@ -155,7 +149,7 @@ def _reconstruct_raw(rec: dict[str, Any]) -> str:
     re-parsed).
     """
     parts = [str(rec["verb"])]
-    for key in _COMMAND_FIELDS:
+    for key in COMMAND_FIELDS:
         value = rec[key]
         if value is not None:
             parts.append(f"{key}={value}")
@@ -167,7 +161,7 @@ def _parsed_command_from_row(rec: dict[str, Any]) -> ParsedCommand:
         verb=rec["verb"],
         kind=Kind(rec["kind"]),
         raw=_reconstruct_raw(rec),
-        **{field: rec[field] for field in _COMMAND_FIELDS},
+        **{field: rec[field] for field in COMMAND_FIELDS},
     )
 
 

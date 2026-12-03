@@ -41,11 +41,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
-
-import polars as pl
+from typing import TYPE_CHECKING
 
 from bgai.engine.tm.board import RIVER, Board, base_board, board_from_terrain, terrain_id
 from bgai.engine.tm.tiles import ScoringTile
+
+if TYPE_CHECKING:
+    import polars as pl
 
 _BON_ID_RE = re.compile(r"BON\d+")
 _DROP_COMMENT_RE = re.compile(r"^(\w+) dropped from the game$")
@@ -165,11 +167,15 @@ def _read_raw_game(game_id: str, raw_dir: Path) -> dict[str, object]:
 
 @lru_cache(maxsize=1)
 def _games_meta() -> pl.DataFrame:
+    import polars as pl
+
     return pl.read_parquet(Path("data/datasets/games_meta.parquet"))
 
 
 def _games_meta_row(game_id: str) -> dict[str, object]:
     """Fetch one game's fallback metadata row, or raise ValueError."""
+    import polars as pl
+
     df = _games_meta()
     rows = df.filter(pl.col("game_id") == game_id)
     if rows.height == 0:

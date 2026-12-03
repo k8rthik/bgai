@@ -44,6 +44,13 @@ class ParsedCommand:
     n2: int | None = None
 
 
+COMMAND_FIELDS = (
+    "loc", "loc2", "building", "tile", "cult", "color", "target", "reason",
+    "res1", "res2", "n1", "n2",
+)
+"""Every optional ``ParsedCommand`` field, in declaration order."""
+
+
 _CULTS = r"(?:FIRE|WATER|EARTH|AIR)"
 
 _BUILDING_NAMES = {

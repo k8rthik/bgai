@@ -11,12 +11,11 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping
 
 from bgai.arena.driver import SimState
-from bgai.data.ledger_parser import ParsedCommand
+from bgai.data.ledger_parser import COMMAND_FIELDS, ParsedCommand
 from bgai.engine.tm.board import RIVER, base_board
 from bgai.engine.tm.factions_data import CULTS, FACTION_SPECIAL_ACTIONS, FACTIONS
 from bgai.engine.tm.income import faction_income
 from bgai.engine.tm.legal import pending_answer_moves
-from bgai.engine.tm.replay import _COMMAND_FIELDS
 from bgai.engine.tm.setup import GameSetup
 from bgai.engine.tm.state import GameState, Phase
 from bgai.engine.tm.tiles import (
@@ -131,7 +130,7 @@ def move_string(cmd: ParsedCommand) -> str:
     """The repo's ``verb field=value`` rendering (``replay._reconstruct_raw``):
     total over every verb and unique per candidate, unlike the parse-back
     ``mcp.render.render_command``, which has no form for bookkeeping verbs."""
-    fields = [f"{k}={getattr(cmd, k)}" for k in _COMMAND_FIELDS if getattr(cmd, k) is not None]
+    fields = [f"{k}={getattr(cmd, k)}" for k in COMMAND_FIELDS if getattr(cmd, k) is not None]
     return " ".join([cmd.verb, *fields])
 
 
